@@ -21,7 +21,14 @@ import {
   Package,
   X,
   ArrowLeftRight,
+  Rocket,
+  HelpCircle,
+  ChevronDown,
+  ArrowLeft,
+  FolderInput,
+  Square,
 } from 'lucide-react';
+import { WorkspaceMode } from './Header';
 import { CombatEncounter } from '../types';
 import {
   ZineIssueData,
@@ -63,6 +70,17 @@ import {
   MediaFileMeta,
 } from '../utils/zineMediaRouter';
 import {
+  WatchDirHandle,
+  WatchPollState,
+  isDropWatchSupported,
+  getSavedWatchFolderHandle,
+  getWatchFolderPermissionState,
+  requestWatchFolderPermission,
+  pickAndSaveWatchFolder,
+  createWatchPollState,
+  scanWatchDirectory,
+} from '../utils/dropFolderWatcher';
+import {
   render199x3ActSynthTrackWav,
   SYNTH_STYLE_PRESETS,
 } from '../utils/synthTrackRenderer';
@@ -72,6 +90,11 @@ import { playZineBlip, playZineResonanceChime } from '../utils/audio';
 interface ZineStudioTabProps {
   encounter: CombatEncounter;
   uiTheme: StudioUiTheme;
+  zinePaletteId?: ZinePaletteId;
+  zinePaletteCustomized?: boolean;
+  onSelectZinePalette?: (paletteId: ZinePaletteId) => void;
+  workspaceMode?: WorkspaceMode;
+  onSelectWorkspaceMode?: (mode: WorkspaceMode) => void;
   shelfRecords: ZineShelfRecord[];
   hydratedShelfIssues: ZineIssueData[];
   onRefreshShelf: () => Promise<void>;
@@ -80,11 +103,19 @@ interface ZineStudioTabProps {
   onLoadShelfEncounter?: (encounter: CombatEncounter) => void;
   activeSubTab?: 'builder' | 'shelf';
   onSubTabChange?: (tab: 'builder' | 'shelf') => void;
+  showBonusCardTabs?: boolean;
+  onToggleBonusCardTabs?: () => void;
+  storyRollerSlot?: React.ReactNode;
 }
 
 export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
   encounter,
   uiTheme,
+  zinePaletteId: controlledZinePaletteId,
+  zinePaletteCustomized = false,
+  onSelectZinePalette,
+  workspaceMode = 'studio',
+  onSelectWorkspaceMode,
   shelfRecords,
   hydratedShelfIssues,
   onRefreshShelf,
@@ -93,6 +124,9 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
   onLoadShelfEncounter,
   activeSubTab,
   onSubTabChange,
+  showBonusCardTabs = false,
+  onToggleBonusCardTabs,
+  storyRollerSlot,
 }) => {
   const [internalSubTab, setInternalSubTab] = useState<'builder' | 'shelf'>('builder');
   const subTab = activeSubTab || internalSubTab;
@@ -104,6 +138,10 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
   const [showPromptInspector, setShowPromptInspector] = useState(false);
   const [showStoryPasteBox, setShowStoryPasteBox] = useState(false);
   const [showAdvanced8, setShowAdvanced8] = useState(false);
+  const [openStepTip, setOpenStepTip] = useState<1 | 2 | 3 | null>(null);
+  const [publishMenuOpen, setPublishMenuOpen] = useState(false);
+  const [isExportingHtml, setIsExportingHtml] = useState(false);
+  const publishMenuRef = useRef<HTMLDivElement>(null);
   const [storyPasteText, setStoryPasteText] = useState('');
   const [isAiExpanding, setIsAiExpanding] = useState(false);
   const [isSlicingSheet, setIsSlicingSheet] = useState(false);
@@ -119,12 +157,44 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
   const [isShelfDragOver, setIsShelfDragOver] = useState(false);
   const [isExportingShelf, setIsExportingShelf] = useState(false);
 
+  // Close anchored Publish Issue menu on outside click or Escape
+  useEffect(() => {
+    if (!publishMenuOpen) return;
+    const handlePointerDown = (e: MouseEvent | TouchEvent) => {
+      if (
+        publishMenuRef.current &&
+        !publishMenuRef.current.contains(e.target as Node)
+      ) {
+        setPublishMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPublishMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown, { passive: true });
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [publishMenuOpen]);
+
   // Shared Folder Sync state (Chrome / Antigravity Chromium File System Access API)
   const folderSyncSupported = isFolderSyncSupported();
   const [syncFolderHandle, setSyncFolderHandle] = useState<SyncDirHandle | null>(null);
   const [syncFolderNeedsGrant, setSyncFolderNeedsGrant] = useState<boolean>(false);
   const [isSyncingFolder, setIsSyncingFolder] = useState<boolean>(false);
   const [lastSyncNote, setLastSyncNote] = useState<string | null>(null);
+
+  // Auto-Watch Drop Folder state (Chrome File System Access API live polling)
+  const dropWatchSupported = isDropWatchSupported();
+  const [watchFolderHandle, setWatchFolderHandle] = useState<WatchDirHandle | null>(null);
+  const [isWatchingDropFolder, setIsWatchingDropFolder] = useState<boolean>(false);
+  const [watchAutoIngestCount, setWatchAutoIngestCount] = useState<number>(0);
+  const watchPollStateRef = useRef<WatchPollState>(createWatchPollState());
+  const watchScanBusyRef = useRef<boolean>(false);
 
   // Active Issue Editable State
   const [editingRecordId, setEditingRecordId] = useState<string | undefined>(undefined);
@@ -135,9 +205,14 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
   const [issueNumber, setIssueNumber] = useState<number>(
     shelfRecords.length + 1
   );
-  const [zinePaletteId, setZinePaletteId] = useState<ZinePaletteId>(
-    getZinePalette(encounter.card_theme).finishId
+  const [internalZinePaletteId, setInternalZinePaletteId] = useState<ZinePaletteId>(
+    controlledZinePaletteId || getZinePalette(encounter.card_theme).finishId
   );
+  const zinePaletteId = controlledZinePaletteId ?? internalZinePaletteId;
+  const setZinePaletteId = (nextId: ZinePaletteId) => {
+    setInternalZinePaletteId(nextId);
+    onSelectZinePalette?.(nextId);
+  };
   const [acts, setActs] = useState<ZineActs>(() =>
     buildLongForm3ActChronicle(encounter)
   );
@@ -677,6 +752,34 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
     flashBanner('✓ Downloaded .zine.json — drop into Google Drive to open on mobile!');
   };
 
+  const handlePublishIssue = async () => {
+    playZineResonanceChime();
+    setPublishMenuOpen((prev) => !prev);
+    if (!publishMenuOpen) {
+      await persistCurrentDraftToShelf({ silent: false });
+    }
+  };
+
+  const handleExportHtmlFromPublishMenu = async () => {
+    if (isExportingHtml) return;
+    playZineBlip(880);
+    setIsExportingHtml(true);
+    try {
+      const saved = await persistCurrentDraftToShelf({ silent: true });
+      const canonicalIssue: ZineIssueData = saved
+        ? { ...liveIssue, id: saved.id, issueNumber: saved.issueNumber }
+        : liveIssue;
+      flashBanner('Packing standalone .HTML Zine...');
+      await exportStandaloneZineHtml(canonicalIssue, undefined, uiTheme);
+      flashBanner(`✓ Downloaded Issue #${canonicalIssue.issueNumber} (.HTML Zine)!`);
+      setPublishMenuOpen(false);
+    } catch {
+      flashBanner('⚠ Could not export standalone .HTML Zine');
+    } finally {
+      setIsExportingHtml(false);
+    }
+  };
+
   const runFolderSync = useCallback(
     async (
       handle: SyncDirHandle,
@@ -825,7 +928,10 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
   };
 
   // Unified All-in-One 6-File Smart Drop Router (auto-slices 2x2 sheet + routes GIFs, Videos & Audio!)
-  const handleBatchFilesDrop = async (fileList: FileList | File[]) => {
+  const handleBatchFilesDrop = async (
+    fileList: FileList | File[],
+    opts?: { fromWatcher?: boolean }
+  ) => {
     const files = Array.from(fileList);
     if (!files.length) return;
 
@@ -857,26 +963,27 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
     }
 
     const loadedSummary: string[] = [];
+    let slicedSheet = false;
 
     if (plan.audio) {
       assignSong(plan.audio, plan.audio.name);
-      loadedSummary.push('🎵 Audio');
+      loadedSummary.push('🎵 Soundtrack');
     }
     if (plan.gif1) {
       assignGif1(plan.gif1, plan.gif1.name);
-      loadedSummary.push('🎞️ GIF #1');
+      loadedSummary.push('🎞️ GIF #1 (Act I)');
     }
     if (plan.gif2) {
       assignGif2(plan.gif2, plan.gif2.name);
-      loadedSummary.push('🎞️ GIF #2');
+      loadedSummary.push('🎞️ GIF #2 (Act III)');
     }
     if (plan.video1) {
       assignLeadVideo(plan.video1);
-      loadedSummary.push('🎬 Video 1');
+      loadedSummary.push('🎬 Video 1 (Mayhem)');
     }
     if (plan.video2) {
       assignOutroVideo(plan.video2);
-      loadedSummary.push('🎬 Video 2');
+      loadedSummary.push('🎬 Video 2 (Ending)');
     }
 
     if (plan.storyboardSheet) {
@@ -897,6 +1004,7 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
             URL.createObjectURL(b3),
           ];
         });
+        slicedSheet = true;
         loadedSummary.unshift('🖼️ 4-Panel Sheet (sliced)');
       } catch {
         assignShotSlot(0, plan.storyboardSheet);
@@ -936,8 +1044,148 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
 
     if (loadedSummary.length > 0) {
       playZineResonanceChime();
-      flashBanner(`✓ Loaded ${loadedSummary.join(' + ')}!`);
+      if (opts?.fromWatcher) {
+        if (slicedSheet && loadedSummary.length === 1) {
+          flashBanner('⚡ Auto-sliced 2×2 sheet → 4 Panels + 3 Holo Cards');
+        } else if (loadedSummary.length === 1) {
+          flashBanner(`⚡ Auto-routed ${loadedSummary[0]}`);
+        } else {
+          flashBanner(`⚡ Auto-ingested ${loadedSummary.join(' + ')}`);
+        }
+      } else {
+        flashBanner(`✓ Loaded ${loadedSummary.join(' + ')}!`);
+      }
     }
+  };
+
+  // Ref-backed pointer so the live Auto-Watch interval always invokes fresh slot state
+  const handleBatchFilesDropRef = useRef(handleBatchFilesDrop);
+  handleBatchFilesDropRef.current = handleBatchFilesDrop;
+
+  // Restore saved Auto-Watch Drop Folder handle from IndexedDB on mount
+  useEffect(() => {
+    if (!dropWatchSupported) return;
+    let cancelled = false;
+
+    const restoreWatchFolder = async () => {
+      const savedHandle = await getSavedWatchFolderHandle();
+      if (cancelled || !savedHandle) return;
+      setWatchFolderHandle(savedHandle);
+      const perm = await getWatchFolderPermissionState(savedHandle);
+      if (perm === 'granted' && !cancelled) {
+        watchPollStateRef.current = createWatchPollState();
+        await scanWatchDirectory(savedHandle, watchPollStateRef.current, {
+          baselineOnly: true,
+        });
+        if (!cancelled) setIsWatchingDropFolder(true);
+      }
+    };
+
+    void restoreWatchFolder();
+    return () => {
+      cancelled = true;
+    };
+  }, [dropWatchSupported]);
+
+  // Live 1.75s polling loop while Auto-Watch Drop Folder is active
+  useEffect(() => {
+    if (!isWatchingDropFolder || !watchFolderHandle) return;
+
+    const pollOnce = async () => {
+      if (watchScanBusyRef.current) return;
+      watchScanBusyRef.current = true;
+      try {
+        const perm = await getWatchFolderPermissionState(watchFolderHandle);
+        if (perm !== 'granted') {
+          setIsWatchingDropFolder(false);
+          flashBanner(`⚠ Folder permission paused — click Reconnect "${watchFolderHandle.name}"`);
+          return;
+        }
+        const readyFiles = await scanWatchDirectory(
+          watchFolderHandle,
+          watchPollStateRef.current
+        );
+        if (readyFiles.length > 0) {
+          setWatchAutoIngestCount((prev) => prev + readyFiles.length);
+          await handleBatchFilesDropRef.current(readyFiles, { fromWatcher: true });
+        }
+      } catch (err) {
+        console.warn('Auto-watch folder poll warning:', err);
+      } finally {
+        watchScanBusyRef.current = false;
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void pollOnce();
+    }, 1750);
+
+    return () => {
+      window.clearInterval(intervalId);
+    };
+  }, [isWatchingDropFolder, watchFolderHandle, flashBanner]);
+
+  const handleStartOrReconnectWatchFolder = async () => {
+    playZineBlip(880);
+    if (!dropWatchSupported) {
+      flashBanner('Auto-Watch requires Chrome or Edge — drag & drop works everywhere!');
+      return;
+    }
+    try {
+      let targetHandle = watchFolderHandle;
+      if (targetHandle) {
+        const perm = await requestWatchFolderPermission(targetHandle);
+        if (perm !== 'granted') {
+          flashBanner(`⚠ Permission denied for "${targetHandle.name}"`);
+          return;
+        }
+      } else {
+        targetHandle = await pickAndSaveWatchFolder();
+        if (!targetHandle) return;
+        setWatchFolderHandle(targetHandle);
+      }
+
+      // Snapshot existing files in folder so only newly saved files auto-ingest
+      watchPollStateRef.current = createWatchPollState();
+      await scanWatchDirectory(targetHandle, watchPollStateRef.current, {
+        baselineOnly: true,
+      });
+      setWatchAutoIngestCount(0);
+      setIsWatchingDropFolder(true);
+      playZineResonanceChime();
+      flashBanner(`🟢 Watching "${targetHandle.name}" — save files from Flow to auto-populate!`);
+    } catch {
+      flashBanner('⚠ Could not access folder — check browser permissions');
+    }
+  };
+
+  const handleChangeWatchFolder = async () => {
+    playZineBlip(860);
+    try {
+      const picked = await pickAndSaveWatchFolder();
+      if (!picked) return;
+      setWatchFolderHandle(picked);
+      watchPollStateRef.current = createWatchPollState();
+      await scanWatchDirectory(picked, watchPollStateRef.current, {
+        baselineOnly: true,
+      });
+      setWatchAutoIngestCount(0);
+      setIsWatchingDropFolder(true);
+      playZineResonanceChime();
+      flashBanner(`🟢 Now watching "${picked.name}" for new Flow saves!`);
+    } catch {
+      flashBanner('⚠ Could not open folder picker');
+    }
+  };
+
+  const handleStopWatchFolder = () => {
+    playZineBlip(660);
+    setIsWatchingDropFolder(false);
+    flashBanner(
+      watchFolderHandle
+        ? `Paused watching "${watchFolderHandle.name}"`
+        : 'Stopped watching drop folder'
+    );
   };
 
   const handleAutoComposeSoundtrack = async (cycleNext: boolean = false) => {
@@ -1025,6 +1273,7 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
     setAudioUrl(rec.audioBlob ? URL.createObjectURL(rec.audioBlob) : undefined);
 
     setSubTab('builder');
+    onSelectWorkspaceMode?.('zine');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -1249,136 +1498,268 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
         />
       ))}
 
-      {/* ZINE MODE SUB-NAVIGATION BAR */}
+      {/* SINGLE HAIRLINE ACTION STRIP (DE-DUPLICATED CHROME + 🚀 PUBLISH ISSUE + 📚 SHELF) */}
       <div
-        style={{ backgroundColor: uiTheme.surfaceBg, color: uiTheme.ink }}
-        className="pop-card p-3 sm:p-4 flex flex-wrap items-center justify-between gap-3"
+        style={{
+          borderColor: uiTheme.borderColor,
+          color: uiTheme.canvasText,
+        }}
+        className="relative z-[55] border-b py-2 flex flex-wrap items-center justify-between gap-2"
       >
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setSubTab('builder')}
-            style={{
-              backgroundColor:
-                subTab === 'builder'
-                  ? uiTheme.accent1
-                  : uiTheme.surfaceElevated,
-              color: subTab === 'builder' ? uiTheme.accent1Ink : uiTheme.ink,
-            }}
-            className="pop-btn px-4 py-2 font-display font-extrabold text-xs sm:text-sm uppercase flex items-center gap-2 cursor-pointer"
-          >
-            <Sparkles className="w-4 h-4" />
-            <span>Live Zine Issue (#{issueNumber})</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setSubTab('shelf')}
-            style={{
-              backgroundColor:
-                subTab === 'shelf' ? uiTheme.accent2 : uiTheme.surfaceElevated,
-              color: subTab === 'shelf' ? uiTheme.accent2Ink : uiTheme.ink,
-            }}
-            className="pop-btn px-4 py-2 font-display font-extrabold text-xs sm:text-sm uppercase flex items-center gap-2 cursor-pointer"
-          >
-            <BookOpen className="w-4 h-4" />
-            <span>Zine Shelf ({shelfRecords.length} Saved)</span>
-          </button>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          {folderSyncSupported && (
+        <div className="flex items-center gap-2 min-w-0 flex-1">
+          {subTab === 'shelf' ? (
             <button
               type="button"
-              onClick={() => void handleConnectOrSyncFolder()}
-              disabled={isSyncingFolder}
-              style={{
-                backgroundColor: syncFolderHandle && !syncFolderNeedsGrant ? '#10B981' : uiTheme.accent2,
-                color: syncFolderHandle && !syncFolderNeedsGrant ? '#04130D' : uiTheme.accent2Ink,
+              onClick={() => {
+                playZineBlip(840);
+                setSubTab('builder');
               }}
-              className="pop-btn px-3 py-2 font-mono-zine text-xs font-bold uppercase flex items-center gap-1.5 cursor-pointer"
-              title={
-                syncFolderHandle
-                  ? `Sync Zine Shelf with shared folder "${syncFolderHandle.name}"`
-                  : 'Connect one shared folder (e.g. Google Drive / Documents) so Chrome & Antigravity stay in sync automatically'
-              }
+              style={{
+                backgroundColor: uiTheme.surfaceBg,
+                color: uiTheme.ink,
+                borderColor: uiTheme.borderColor,
+              }}
+              className="px-3 py-1.5 rounded-xl border-2 font-display text-xs font-bold uppercase flex items-center gap-1.5 cursor-pointer hover:-translate-y-0.5 transition-all shrink-0"
             >
-              {isSyncingFolder ? (
-                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <FolderSync className="w-3.5 h-3.5" />
-              )}
+              <ArrowLeft className="w-3.5 h-3.5" />
               <span>
-                {syncFolderHandle
-                  ? syncFolderNeedsGrant
-                    ? `Sync "${syncFolderHandle.name}"`
-                    : `✓ "${syncFolderHandle.name}"`
-                  : 'Sync Folder'}
+                Back to {workspaceMode === 'zine' ? 'Zine' : 'Studio'}
               </span>
             </button>
+          ) : (
+            <>
+              <span
+                style={{
+                  backgroundColor: uiTheme.accent1,
+                  color: uiTheme.accent1Ink,
+                  borderColor: uiTheme.borderColor,
+                }}
+                className="px-2.5 py-0.5 rounded-lg border-2 font-display text-xs font-bold uppercase tracking-wider tabular-stats shrink-0"
+              >
+                ISSUE #{issueNumber}
+              </span>
+              <span className="font-display text-xs sm:text-sm font-bold uppercase truncate min-w-0">
+                {liveIssue.title.split(' — ')[0]}
+              </span>
+              <span
+                style={{ color: uiTheme.canvasMuted }}
+                className="hidden md:inline-flex items-center gap-1.5 font-mono-zine text-[11px] font-bold tabular-stats shrink-0"
+              >
+                <span>•</span>
+                <span>{shotUrls.filter(Boolean).length}/4 IMG</span>
+                <span>•</span>
+                <span>{(videoUrl ? 1 : 0) + (outroVideoUrl ? 1 : 0)}/2 VID</span>
+                {audioUrl && <span>• 🎵</span>}
+              </span>
+            </>
           )}
+        </div>
 
+        <div className="flex items-center gap-2 shrink-0">
+          {/* 1-CLICK 🚀 PUBLISH ISSUE + ANCHORED EXPORT MENU */}
+          <div ref={publishMenuRef} className="relative">
+            <button
+              type="button"
+              id="btn-publish-issue"
+              aria-expanded={publishMenuOpen}
+              aria-haspopup="menu"
+              onClick={() => void handlePublishIssue()}
+              disabled={isSavingShelf}
+              style={{
+                backgroundColor: uiTheme.accent4,
+                color: uiTheme.accent4Ink,
+                borderColor: uiTheme.borderColor,
+                boxShadow: `3px 3px 0px ${uiTheme.borderColor}`,
+              }}
+              className="px-3.5 py-1.5 rounded-xl border-2 font-display text-xs font-bold uppercase tracking-wide flex items-center gap-1.5 cursor-pointer hover:-translate-y-0.5 transition-all whitespace-nowrap disabled:opacity-60"
+              title="Save issue to Shelf and open 1-click .HTML Zine / Drive Pack exports"
+            >
+              <Rocket className="w-3.5 h-3.5 shrink-0" />
+              <span>{isSavingShelf ? 'Publishing...' : '🚀 Publish Issue'}</span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform duration-150 ${
+                  publishMenuOpen ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+
+            {publishMenuOpen && (
+              <div
+                role="menu"
+                aria-label="Publish & Export Issue Options"
+                style={{
+                  backgroundColor: uiTheme.surfaceBg,
+                  color: uiTheme.ink,
+                  borderColor: uiTheme.borderColor,
+                  boxShadow: `6px 6px 0px ${uiTheme.borderColor}`,
+                }}
+                className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 z-[65] w-[min(300px,calc(100vw-1.5rem))] rounded-2xl border-[2.5px] p-3 space-y-2"
+              >
+                <div
+                  style={{ borderColor: uiTheme.borderColor }}
+                  className="pb-2 border-b border-dashed flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-display text-xs font-bold uppercase tracking-wider tabular-stats flex items-center gap-1.5">
+                      <Check className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      <span>
+                        {editingRecordId
+                          ? `Saved as Issue #${issueNumber}`
+                          : `Ready to Save Issue #${issueNumber}`}
+                      </span>
+                    </div>
+                    <div
+                      style={{ color: uiTheme.mutedInk }}
+                      className="font-mono-zine text-[10px] truncate"
+                    >
+                      {syncFolderHandle && !syncFolderNeedsGrant
+                        ? `Synced with "${syncFolderHandle.name}"`
+                        : 'Saved in local Zine Shelf'}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => void handleExportHtmlFromPublishMenu()}
+                  disabled={isExportingHtml}
+                  style={{
+                    backgroundColor: uiTheme.accent4,
+                    color: uiTheme.accent4Ink,
+                  }}
+                  className="w-full pop-btn px-3 py-2 font-display text-xs font-bold uppercase flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Download className="w-4 h-4 shrink-0" />
+                    <span>
+                      {isExportingHtml ? 'Packing HTML...' : 'Download .HTML Zine'}
+                    </span>
+                  </span>
+                  <span className="font-mono-zine text-[10px] opacity-80">1-File</span>
+                </button>
+
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setPublishMenuOpen(false);
+                    void handleExportForDrive();
+                  }}
+                  style={{
+                    backgroundColor: uiTheme.accent3,
+                    color: uiTheme.accent3Ink,
+                  }}
+                  className="w-full pop-btn px-3 py-2 font-display text-xs font-bold uppercase flex items-center justify-between gap-2 cursor-pointer"
+                >
+                  <span className="flex items-center gap-2">
+                    <Package className="w-4 h-4 shrink-0" />
+                    <span>Save Drive Pack</span>
+                  </span>
+                  <span className="font-mono-zine text-[10px] opacity-80">.zine.json</span>
+                </button>
+
+                <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setPublishMenuOpen(false);
+                      onOpenPocketReader();
+                    }}
+                    style={{
+                      backgroundColor: uiTheme.surfaceElevated,
+                      color: uiTheme.ink,
+                    }}
+                    className="px-2.5 py-2 rounded-xl border-2 theme-border font-mono-zine text-[10px] font-bold uppercase flex items-center justify-center gap-1 cursor-pointer hover:brightness-105"
+                  >
+                    <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                    <span>Pocket</span>
+                  </button>
+
+                  {workspaceMode === 'studio' ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setPublishMenuOpen(false);
+                        setSubTab('builder');
+                        onSelectWorkspaceMode?.('zine');
+                      }}
+                      style={{
+                        backgroundColor: uiTheme.accent2,
+                        color: uiTheme.accent2Ink,
+                      }}
+                      className="px-2.5 py-2 rounded-xl border-2 theme-border font-mono-zine text-[10px] font-bold uppercase flex items-center justify-center gap-1 cursor-pointer hover:brightness-105"
+                    >
+                      <BookOpen className="w-3.5 h-3.5 shrink-0" />
+                      <span>Zine View</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setPublishMenuOpen(false);
+                        drivePackInputRef.current?.click();
+                      }}
+                      style={{
+                        backgroundColor: uiTheme.surfaceElevated,
+                        color: uiTheme.ink,
+                      }}
+                      className="px-2.5 py-2 rounded-xl border-2 theme-border font-mono-zine text-[10px] font-bold uppercase flex items-center justify-center gap-1 cursor-pointer hover:brightness-105"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+                      <span>Open .json</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* 📚 SHELF (N) */}
           <button
             type="button"
-            onClick={() => void handleExportForDrive()}
-            style={{
-              backgroundColor: uiTheme.accent3,
-              color: uiTheme.accent3Ink,
+            id="btn-open-shelf"
+            onClick={() => {
+              playZineBlip(860);
+              setSubTab(subTab === 'shelf' ? 'builder' : 'shelf');
             }}
-            className="pop-btn px-3.5 py-2 font-mono-zine text-xs font-bold uppercase flex items-center gap-1.5 cursor-pointer"
-            title="Download portable .zine.json pack (with all 8 media files) to put in Google Drive and open on mobile"
+            style={{
+              backgroundColor:
+                subTab === 'shelf' ? uiTheme.accent2 : uiTheme.surfaceBg,
+              color: subTab === 'shelf' ? uiTheme.accent2Ink : uiTheme.ink,
+              borderColor: uiTheme.borderColor,
+              boxShadow: `3px 3px 0px ${uiTheme.borderColor}`,
+            }}
+            className="px-3 py-1.5 rounded-xl border-2 font-display text-xs font-bold uppercase tracking-wide flex items-center gap-1.5 cursor-pointer hover:-translate-y-0.5 transition-all whitespace-nowrap tabular-stats"
           >
-            <Download className="w-4 h-4" />
-            <span>Save for Drive</span>
+            <BookOpen className="w-3.5 h-3.5 shrink-0" />
+            <span>📚 Shelf ({shelfRecords.length})</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => drivePackInputRef.current?.click()}
-            style={{
-              backgroundColor: uiTheme.surfaceElevated,
-              color: uiTheme.ink,
-            }}
-            className="pop-btn px-3.5 py-2 font-mono-zine text-xs font-bold uppercase flex items-center gap-1.5 cursor-pointer"
-            title="Open a .zine.json file directly from Google Drive or Files"
-          >
-            <FolderOpen className="w-4 h-4" />
-            <span>Open Drive Zine</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenPocketReader}
-            style={{
-              backgroundColor: uiTheme.surfaceElevated,
-              color: uiTheme.ink,
-            }}
-            className="pop-btn px-3.5 py-2 font-mono-zine text-xs font-bold uppercase flex items-center gap-1.5 cursor-pointer"
-            title="Preview Mobile Read-Only Pocket Zine Reader"
-          >
-            <Smartphone className="w-4 h-4" />
-            <span>Pocket Reader</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleSaveIssueToShelf}
-            disabled={isSavingShelf}
-            style={{
-              backgroundColor: uiTheme.accent4,
-              color: uiTheme.accent4Ink,
-            }}
-            className="pop-btn px-4 py-2 min-w-[168px] font-display font-extrabold text-xs sm:text-sm uppercase flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer"
-          >
-            <Save className="w-4 h-4 shrink-0" />
-            <span>
-              {isSavingShelf
-                ? 'Saving...'
-                : editingRecordId
-                ? '✓ Saved (Update)'
-                : 'Save to Shelf'}
-            </span>
-          </button>
+          {/* Subtle Optional Legacy Card Tools Toggle */}
+          {onToggleBonusCardTabs && (
+            <button
+              type="button"
+              onClick={() => {
+                playZineBlip(800);
+                onToggleBonusCardTabs();
+              }}
+              style={{
+                backgroundColor: showBonusCardTabs
+                  ? uiTheme.accent3
+                  : uiTheme.surfaceElevated,
+                color: showBonusCardTabs ? uiTheme.accent3Ink : uiTheme.mutedInk,
+                borderColor: uiTheme.borderColor,
+              }}
+              className="px-2 py-1.5 rounded-xl border-2 font-mono-zine text-xs font-bold cursor-pointer hover:brightness-110 transition-all shrink-0"
+              title="Toggle optional legacy Card Studio & Trapper Keeper Binder tabs"
+            >
+              🃏
+            </button>
+          )}
         </div>
       </div>
 
@@ -1743,70 +2124,119 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
             </div>
           )}
         </section>
-      ) : (
-        /* ==================== LIVE ZINE BUILDER + FULL NEO-POP ZINE VIEW ==================== */
-        <>
-          {/* STREAMLINED 3-STEP COHESIVE ZINE DIRECTOR (1 GEMINI TAB • ZERO TAB JUGGLING!) */}
+      ) : workspaceMode === 'studio' ? (
+        /* ==================== 🎬 STUDIO MODE: STORY ROLLER + 3-STEP PROMPT BUILDER + 6-FILE DROPZONE ==================== */
+        <div className="space-y-4">
+          {storyRollerSlot}
+
+          {/* STREAMLINED 3-STEP COHESIVE ZINE DIRECTOR (1 GEMINI / FLOW TAB!) */}
           <section
             style={{ backgroundColor: uiTheme.middleBg, color: uiTheme.ink }}
-            className="pop-card p-4 sm:p-6 space-y-5"
+            className="pop-card p-3.5 sm:p-5 space-y-4"
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <span className="font-mono-zine text-[11px] font-bold uppercase opacity-75">
-                  3-STEP BAD-GUY ZINE DIRECTOR • 1 GEMINI TAB, 100% MONSTER SPOTLIGHT (ZERO HUMAN HEROES)
+              <div className="min-w-0">
+                <span className="font-mono-zine text-[10px] sm:text-[11px] font-bold uppercase opacity-75 block truncate">
+                  3-STEP BAD-GUY DIRECTOR • 1 FLOW CHAT • 100% MONSTER SPOTLIGHT
                 </span>
-                <h3 className="font-display text-xl sm:text-2xl font-extrabold uppercase">
-                  Build Your Complete Zine in 3 Easy Steps
+                <h3 className="font-display text-lg sm:text-xl font-bold uppercase tracking-wide">
+                  Prompt Builder &amp; Media Drop
                 </h3>
               </div>
 
-              <button
-                type="button"
-                onClick={() => setShowAdvanced8((v) => !v)}
-                style={{
-                  backgroundColor: uiTheme.surfaceElevated,
-                  color: uiTheme.ink,
-                }}
-                className="px-3 py-1.5 rounded-xl border-2 theme-border font-mono-zine text-[11px] font-bold uppercase cursor-pointer"
-              >
-                {showAdvanced8
-                  ? '✕ Hide Individual 8 Slots'
-                  : `🔧 Individual 8 Prompts & Slots (${loadedSlotsCount}/8)`}
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced8((v) => !v)}
+                  style={{
+                    backgroundColor: uiTheme.surfaceElevated,
+                    color: uiTheme.ink,
+                  }}
+                  className="px-2.5 py-1.5 rounded-xl border-2 theme-border font-mono-zine text-[10px] sm:text-[11px] font-bold uppercase cursor-pointer tabular-stats"
+                >
+                  {showAdvanced8
+                    ? '✕ Hide 8 Slots'
+                    : `🔧 8 Slots (${loadedSlotsCount}/8)`}
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    playZineBlip(920);
+                    onSelectWorkspaceMode?.('zine');
+                    window.scrollTo({ top: 0, behavior: 'smooth' });
+                  }}
+                  style={{
+                    backgroundColor: uiTheme.accent2,
+                    color: uiTheme.accent2Ink,
+                  }}
+                  className="pop-btn px-3 py-1.5 font-display text-xs font-bold uppercase flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <BookOpen className="w-3.5 h-3.5" />
+                  <span>Open in Zine Mode →</span>
+                </button>
+              </div>
             </div>
 
-            {/* 3 CLEAN STEP CARDS (Story is already written on Roll!) */}
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
+            {/* 3 CLEAN STEP CARDS (Verbose instructions tucked behind compact ? toggles!) */}
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5 items-stretch">
               {/* STEP 1: 1 MASTER 2x2 STORYBOARD IMAGE -> AUTO-SLICES ALL 4 DISTINCT SHOTS */}
               <div
                 style={{ backgroundColor: uiTheme.surfaceBg }}
-                className="p-4 rounded-2xl border-[3px] theme-border flex flex-col justify-between gap-3"
+                className="p-3.5 sm:p-4 rounded-2xl border-[2.5px] theme-border flex flex-col justify-between gap-3"
               >
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span
                       style={{
                         backgroundColor: uiTheme.accent1,
                         color: uiTheme.accent1Ink,
                       }}
-                      className="px-2.5 py-0.5 rounded-full border-2 theme-border font-mono-zine text-[11px] font-black uppercase"
+                      className="px-2.5 py-0.5 rounded-full border-2 theme-border font-display text-[11px] font-bold uppercase tracking-wide"
                     >
-                      STEP 1 • 4 STORY IMAGES (1 FILE)
+                      STEP 1 • 4-PANEL SHEET
                     </span>
-                    <span className="font-mono-zine text-[11px] font-bold">
-                      {shotUrls.filter(Boolean).length}/4
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-mono-zine text-[11px] font-bold tabular-stats">
+                        {shotUrls.filter(Boolean).length}/4
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Toggle Step 1 instructions"
+                        aria-expanded={openStepTip === 1}
+                        onClick={() => {
+                          playZineBlip(820);
+                          setOpenStepTip((prev) => (prev === 1 ? null : 1));
+                        }}
+                        style={{
+                          backgroundColor:
+                            openStepTip === 1
+                              ? uiTheme.accent1
+                              : uiTheme.surfaceElevated,
+                          color:
+                            openStepTip === 1 ? uiTheme.accent1Ink : uiTheme.ink,
+                        }}
+                        className="w-6 h-6 rounded-full border-2 theme-border flex items-center justify-center cursor-pointer hover:brightness-110 transition-all"
+                        title="Step 1 tips"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <h4 className="font-display text-lg font-extrabold uppercase leading-tight">
-                    1 Master 2×2 Storyboard Sheet
+                  <h4 className="font-display text-base sm:text-lg font-bold uppercase leading-tight">
+                    1 Master 2×2 Storyboard
                   </h4>
-                  <p
-                    style={{ color: uiTheme.mutedInk }}
-                    className="text-xs font-semibold leading-relaxed"
-                  >
-                    Copy <strong>1 Flow-safe scary Bad-Guy prompt</strong> into a <strong>fresh Flow chat (click +)</strong> so Flow never repeats your last monster, then generate Steps 2 &amp; 3 and drop all 6 files together below! <em>(Set Flow to 1 output if you don&apos;t need 2 copies.)</em>
-                  </p>
+                  {openStepTip === 1 && (
+                    <p
+                      style={{
+                        color: uiTheme.mutedInk,
+                        backgroundColor: uiTheme.inputBg,
+                      }}
+                      className="p-2.5 rounded-xl border border-dashed theme-border text-xs font-medium leading-relaxed"
+                    >
+                      Copy <strong>1 Flow-safe scary Bad-Guy prompt</strong> into a <strong>fresh Flow chat (click +)</strong> so Flow never repeats your last monster, then generate Steps 2 &amp; 3 and drop all 6 files together below. <em>(Set Flow to 1 output if you don&apos;t need 2 copies.)</em>
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-2">
@@ -2007,32 +2437,60 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
               {/* STEP 2: 2 STORY GIFS (SAME GEMINI CHAT FOLLOW-UPS!) */}
               <div
                 style={{ backgroundColor: uiTheme.surfaceBg }}
-                className="p-4 rounded-2xl border-[3px] theme-border flex flex-col justify-between gap-3"
+                className="p-3.5 sm:p-4 rounded-2xl border-[2.5px] theme-border flex flex-col justify-between gap-3"
               >
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span
                       style={{
                         backgroundColor: uiTheme.accent2,
                         color: uiTheme.accent2Ink,
                       }}
-                      className="px-2.5 py-0.5 rounded-full border-2 theme-border font-mono-zine text-[11px] font-black uppercase"
+                      className="px-2.5 py-0.5 rounded-full border-2 theme-border font-display text-[11px] font-bold uppercase tracking-wide"
                     >
-                      STEP 2 • 2 STORY GIFS (SAME CHAT)
+                      STEP 2 • 2 MOTION LOOPS
                     </span>
-                    <span className="font-mono-zine text-[11px] font-bold">
-                      {(gif1Url ? 1 : 0) + (gif2Url ? 1 : 0)}/2
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-mono-zine text-[11px] font-bold tabular-stats">
+                        {(gif1Url ? 1 : 0) + (gif2Url ? 1 : 0)}/2
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Toggle Step 2 instructions"
+                        aria-expanded={openStepTip === 2}
+                        onClick={() => {
+                          playZineBlip(820);
+                          setOpenStepTip((prev) => (prev === 2 ? null : 2));
+                        }}
+                        style={{
+                          backgroundColor:
+                            openStepTip === 2
+                              ? uiTheme.accent2
+                              : uiTheme.surfaceElevated,
+                          color:
+                            openStepTip === 2 ? uiTheme.accent2Ink : uiTheme.ink,
+                        }}
+                        className="w-6 h-6 rounded-full border-2 theme-border flex items-center justify-center cursor-pointer hover:brightness-110 transition-all"
+                        title="Step 2 tips"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <h4 className="font-display text-lg font-extrabold uppercase leading-tight">
-                    Act I &amp; Act III Motion Loops
+                  <h4 className="font-display text-base sm:text-lg font-bold uppercase leading-tight">
+                    Act I &amp; Act III Loops
                   </h4>
-                  <p
-                    style={{ color: uiTheme.mutedInk }}
-                    className="text-xs font-semibold leading-relaxed"
-                  >
-                    Paste right below your storyboard in that <strong>same Flow / Gemini chat</strong> so the loops match your exact art style &amp; lighting!
-                  </p>
+                  {openStepTip === 2 && (
+                    <p
+                      style={{
+                        color: uiTheme.mutedInk,
+                        backgroundColor: uiTheme.inputBg,
+                      }}
+                      className="p-2.5 rounded-xl border border-dashed theme-border text-xs font-medium leading-relaxed"
+                    >
+                      Paste right below your storyboard in that <strong>same Flow / Gemini chat</strong> so the loops match your exact art style &amp; lighting.
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-2.5">
@@ -2105,36 +2563,64 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
               {/* STEP 3: AUDIO (5 BUILT-IN STYLES OR PROMPT) + 2 VIDEOS */}
               <div
                 style={{ backgroundColor: uiTheme.surfaceBg }}
-                className="p-4 rounded-2xl border-[3px] theme-border flex flex-col justify-between gap-3"
+                className="p-3.5 sm:p-4 rounded-2xl border-[2.5px] theme-border flex flex-col justify-between gap-3 min-w-0 overflow-hidden"
               >
-                <div className="space-y-1.5">
+                <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
                     <span
                       style={{
                         backgroundColor: uiTheme.accent4,
                         color: uiTheme.accent4Ink,
                       }}
-                      className="px-2.5 py-0.5 rounded-full border-2 theme-border font-mono-zine text-[11px] font-black uppercase"
+                      className="px-2.5 py-0.5 rounded-full border-2 theme-border font-display text-[11px] font-bold uppercase tracking-wide"
                     >
                       STEP 3 • AUDIO &amp; 2 VIDEOS
                     </span>
-                    <span className="font-mono-zine text-[11px] font-bold">
-                      {audioUrl ? '🎵✓' : '🎵'} {(videoUrl ? 1 : 0) + (outroVideoUrl ? 1 : 0)}/2🎬
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-mono-zine text-[11px] font-bold tabular-stats">
+                        {audioUrl ? '🎵✓' : '🎵'} {(videoUrl ? 1 : 0) + (outroVideoUrl ? 1 : 0)}/2🎬
+                      </span>
+                      <button
+                        type="button"
+                        aria-label="Toggle Step 3 instructions"
+                        aria-expanded={openStepTip === 3}
+                        onClick={() => {
+                          playZineBlip(820);
+                          setOpenStepTip((prev) => (prev === 3 ? null : 3));
+                        }}
+                        style={{
+                          backgroundColor:
+                            openStepTip === 3
+                              ? uiTheme.accent4
+                              : uiTheme.surfaceElevated,
+                          color:
+                            openStepTip === 3 ? uiTheme.accent4Ink : uiTheme.ink,
+                        }}
+                        className="w-6 h-6 rounded-full border-2 theme-border flex items-center justify-center cursor-pointer hover:brightness-110 transition-all"
+                        title="Step 3 tips"
+                      >
+                        <HelpCircle className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <h4 className="font-display text-lg font-extrabold uppercase leading-tight">
-                    5-Style Synth Audio + 2 Videos
+                  <h4 className="font-display text-base sm:text-lg font-bold uppercase leading-tight">
+                    Synth Audio + 2 Videos
                   </h4>
-                  <p
-                    style={{ color: uiTheme.mutedInk }}
-                    className="text-xs font-semibold leading-relaxed"
-                  >
-                    Auto-compose a <strong>built-in 90s soundtrack</strong> (or copy the <strong>2-song Flow prompt</strong> for 2 track options) and grab both monster video prompts for that same chat!
-                  </p>
+                  {openStepTip === 3 && (
+                    <p
+                      style={{
+                        color: uiTheme.mutedInk,
+                        backgroundColor: uiTheme.inputBg,
+                      }}
+                      className="p-2.5 rounded-xl border border-dashed theme-border text-xs font-medium leading-relaxed"
+                    >
+                      Auto-compose a <strong>built-in 90s soundtrack</strong> (or copy the <strong>2-song Flow prompt</strong> for 2 contrasting track options) and paste both monster video prompts into that same chat.
+                    </p>
+                  )}
                 </div>
 
-                <div className="space-y-2">
-                  <div className="flex gap-2">
+                <div className="space-y-2 min-w-0">
+                  <div className="grid grid-cols-1 sm:grid-cols-[minmax(0,1fr)_auto] gap-2 min-w-0">
                     <button
                       type="button"
                       onClick={() => void handleAutoComposeSoundtrack(Boolean(audioUrl))}
@@ -2143,7 +2629,7 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
                         backgroundColor: audioUrl ? '#10B981' : uiTheme.accent4,
                         color: audioUrl ? '#04130D' : uiTheme.accent4Ink,
                       }}
-                      className="flex-1 pop-btn px-3 py-2.5 font-display font-extrabold text-xs uppercase flex items-center justify-center gap-1.5 cursor-pointer"
+                      className="min-w-0 w-full pop-btn px-3 py-2.5 font-display font-bold text-xs uppercase flex items-center justify-center gap-1.5 cursor-pointer"
                     >
                       <Music className="w-4 h-4 shrink-0" />
                       <span className="truncate">
@@ -2157,6 +2643,7 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
 
                     <button
                       type="button"
+                      id="btn-step3-2song-prompt"
                       onClick={() =>
                         handleCopyPrompt('song-prompt', liveIssue.prompts.synthSongPrompt)
                       }
@@ -2168,7 +2655,7 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
                         color:
                           copiedKey === 'song-prompt' ? '#04130D' : uiTheme.ink,
                       }}
-                      className="px-2.5 py-2 rounded-xl border-2 theme-border font-mono-zine text-[10px] font-bold uppercase shrink-0 cursor-pointer"
+                      className="px-2.5 py-2 rounded-xl border-2 theme-border font-mono-zine text-[10px] font-bold uppercase whitespace-nowrap cursor-pointer hover:brightness-105 text-center"
                       title="Copy Google Flow music prompt that requests 2 contrasting instrumental song options (Track 1 & Track 2)"
                     >
                       {copiedKey === 'song-prompt' ? '✓ Copied!' : '2-Song Prompt'}
@@ -2266,20 +2753,146 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
               }}
               className="p-4 sm:p-5 rounded-2xl border-[3px] border-dashed theme-border cursor-pointer text-center space-y-3 transition-all hover:brightness-105"
             >
-              <div className="space-y-1">
-                <div className="font-display text-base sm:text-lg font-extrabold uppercase flex items-center justify-center gap-2">
-                  <Upload className="w-5 h-5 shrink-0" />
-                  <span>
-                    {isSlicingSheet
-                      ? '✂️ Slicing 4-Panel Sheet & Routing All Files...'
-                      : '⚡ Drop All 6 Files Here At Once (Or Click to Select)'}
-                  </span>
+              {/* Dropzone Header + Chrome Auto-Watch Drop Folder Controls */}
+              <div className="space-y-2.5">
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-dashed theme-border text-left"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <Upload className="w-4 h-4 shrink-0" />
+                    <span className="font-display text-sm sm:text-base font-bold uppercase tracking-wide truncate">
+                      {isSlicingSheet
+                        ? '✂️ Slicing 4-Panel Sheet & Routing...'
+                        : '⚡ 6-File Dropzone & Auto-Watch'}
+                    </span>
+                  </div>
+
+                  {/* Auto-Watch Folder Controls (Chrome / Edge File System Access API) */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {dropWatchSupported ? (
+                      isWatchingDropFolder && watchFolderHandle ? (
+                        <>
+                          <span
+                            id="watch-folder-status-pill"
+                            className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-500/20 border-2 border-emerald-500 text-emerald-400 font-mono-zine text-[11px] font-bold tabular-stats max-w-full"
+                            title={`Actively polling "${watchFolderHandle.name}" every 1.75s for new Google Flow downloads`}
+                          >
+                            <span className="relative flex h-2 w-2 shrink-0">
+                              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
+                              <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-500"></span>
+                            </span>
+                            <span className="truncate max-w-[140px] sm:max-w-[200px]">
+                              Watching: {watchFolderHandle.name}
+                            </span>
+                            {watchAutoIngestCount > 0 && (
+                              <span className="opacity-85">({watchAutoIngestCount})</span>
+                            )}
+                          </span>
+
+                          <button
+                            type="button"
+                            id="btn-stop-watch-folder"
+                            onClick={handleStopWatchFolder}
+                            style={{
+                              backgroundColor: uiTheme.surfaceElevated,
+                              color: uiTheme.ink,
+                            }}
+                            className="px-2.5 py-1 rounded-xl border-2 theme-border font-mono-zine text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer hover:brightness-110"
+                            title="Pause auto-watching this folder"
+                          >
+                            <Square className="w-2.5 h-2.5 fill-current" />
+                            <span>Stop</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => void handleChangeWatchFolder()}
+                            style={{
+                              backgroundColor: uiTheme.inputBg,
+                              color: uiTheme.mutedInk,
+                            }}
+                            className="px-2 py-1 rounded-xl border theme-border font-mono-zine text-[10px] font-bold uppercase cursor-pointer hover:brightness-110"
+                            title="Pick a different local folder to watch"
+                          >
+                            Change
+                          </button>
+                        </>
+                      ) : watchFolderHandle ? (
+                        <>
+                          <button
+                            type="button"
+                            id="btn-reconnect-watch-folder"
+                            onClick={() => void handleStartOrReconnectWatchFolder()}
+                            style={{
+                              backgroundColor: uiTheme.accent3,
+                              color: uiTheme.accent3Ink,
+                            }}
+                            className="pop-btn px-3 py-1 font-mono-zine text-[11px] font-bold uppercase flex items-center gap-1.5 cursor-pointer max-w-full"
+                            title={`1-click reconnect and auto-watch "${watchFolderHandle.name}"`}
+                          >
+                            <RefreshCw className="w-3.5 h-3.5 shrink-0" />
+                            <span className="truncate max-w-[170px] sm:max-w-[220px]">
+                              ↻ Reconnect &ldquo;{watchFolderHandle.name}&rdquo;
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleChangeWatchFolder()}
+                            style={{
+                              backgroundColor: uiTheme.surfaceElevated,
+                              color: uiTheme.ink,
+                            }}
+                            className="px-2 py-1 rounded-xl border-2 theme-border font-mono-zine text-[10px] font-bold uppercase cursor-pointer hover:brightness-110"
+                            title="Choose a different drop folder"
+                          >
+                            Change
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          id="btn-watch-drop-folder"
+                          onClick={() => void handleStartOrReconnectWatchFolder()}
+                          style={{
+                            backgroundColor: uiTheme.accent3,
+                            color: uiTheme.accent3Ink,
+                          }}
+                          className="pop-btn px-3 py-1 font-display text-xs font-bold uppercase flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                          title="Pick a local folder (e.g. Downloads/199X-Drop) so files saved from Google Flow auto-populate with zero drag-and-drop"
+                        >
+                          <FolderInput className="w-3.5 h-3.5 shrink-0" />
+                          <span>📁 Watch Drop Folder</span>
+                        </button>
+                      )
+                    ) : (
+                      <span
+                        style={{
+                          backgroundColor: uiTheme.inputBg,
+                          color: uiTheme.mutedInk,
+                        }}
+                        className="px-2.5 py-1 rounded-xl border theme-border font-mono-zine text-[10px] font-bold"
+                        title="Chrome or Edge is required for live folder auto-watch; normal drag-and-drop works everywhere"
+                      >
+                        Auto-watch needs Chrome/Edge • Drag &amp; drop works everywhere
+                      </span>
+                    )}
+                  </div>
                 </div>
+
                 <p
                   style={{ color: uiTheme.mutedInk }}
                   className="text-xs font-semibold"
                 >
-                  Drop your <strong>1 Storyboard Sheet</strong> + <strong>2 GIF Loops</strong> + <strong>2 Videos</strong> + <strong>1 Audio Track</strong> together — auto-slices all 4 panels &amp; smart-routes every clip! <em>(Click any badge below to swap a single slot.)</em>
+                  {isWatchingDropFolder && watchFolderHandle ? (
+                    <>
+                      Save directly from Google Flow into <strong>{watchFolderHandle.name}</strong> — new sheets, GIFs, videos &amp; tracks auto-populate here! Or drag &amp; drop / click any badge below.
+                    </>
+                  ) : (
+                    <>
+                      Drop your <strong>1 Storyboard Sheet</strong> + <strong>2 GIF Loops</strong> + <strong>2 Videos</strong> + <strong>1 Audio Track</strong> together (or click anywhere here to select). <em>Click any badge below to swap a single slot.</em>
+                    </>
+                  )}
                 </p>
               </div>
 
@@ -2742,24 +3355,20 @@ export const ZineStudioTab: React.FC<ZineStudioTabProps> = ({
               </div>
             )}
           </section>
-
-          {/* LIVE INTERACTIVE NEO-POP MAGAZINE ZINE */}
-          <ZineIssueView
-            issue={liveIssue}
-            onUpdatePalette={(pid) => setZinePaletteId(pid)}
-            onDropSlotFile={handleInlineSlotDrop}
-            onClickUploadSlot={handleInlineSlotUploadClick}
-            onSaveToShelf={async () => {
-              await handleSaveIssueToShelf();
-            }}
-            isSavingShelf={isSavingShelf}
-            isSavedOnShelf={Boolean(editingRecordId)}
-            onExportForDrive={handleExportForDrive}
-            onAiRewriteStory={handleAiRemixStory}
-            isAiRewriting={isAiExpanding}
-            uiTheme={uiTheme}
-          />
-        </>
+        </div>
+      ) : (
+        /* ==================== 📖 ZINE MODE: IMMEDIATE CLEAN ISSUE VIEW (HERO CINEMA -> 3-ACT SPREAD -> SYNTH TOY -> 3 HOLO CARDS) ==================== */
+        <ZineIssueView
+          issue={liveIssue}
+          onUpdatePalette={(pid) => setZinePaletteId(pid)}
+          vibeCustomizedProp={zinePaletteCustomized}
+          onDropSlotFile={handleInlineSlotDrop}
+          onClickUploadSlot={handleInlineSlotUploadClick}
+          onAiRewriteStory={handleAiRemixStory}
+          isAiRewriting={isAiExpanding}
+          uiTheme={uiTheme}
+          readerMode={true}
+        />
       )}
     </div>
   );

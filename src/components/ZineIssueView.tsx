@@ -56,6 +56,7 @@ interface ZineIssueViewProps {
   isAiRewriting?: boolean;
   uiTheme?: StudioUiTheme;
   readerMode?: boolean;
+  vibeCustomizedProp?: boolean;
 }
 
 function formatSeconds(sec: number): string {
@@ -85,9 +86,11 @@ export const ZineIssueView: React.FC<ZineIssueViewProps> = ({
   isAiRewriting = false,
   uiTheme,
   readerMode = false,
+  vibeCustomizedProp,
 }) => {
   const pal = getZinePalette(issue.zinePaletteId);
-  const [vibeCustomized, setVibeCustomized] = useState(false);
+  const [internalVibeCustomized, setInternalVibeCustomized] = useState(false);
+  const vibeCustomized = vibeCustomizedProp ?? internalVibeCustomized;
   const [inlineCopiedSlot, setInlineCopiedSlot] = useState<string | null>(null);
   const [dragHoverSlot, setDragHoverSlot] = useState<ZineMediaSlotKey | null>(null);
   const [showBonusCard, setShowBonusCard] = useState(false);
@@ -104,7 +107,7 @@ export const ZineIssueView: React.FC<ZineIssueViewProps> = ({
   };
 
   useEffect(() => {
-    setVibeCustomized(false);
+    setInternalVibeCustomized(false);
   }, [uiTheme?.id]);
 
   const isDarkStudio = Boolean(uiTheme?.isDark);
@@ -906,90 +909,7 @@ export const ZineIssueView: React.FC<ZineIssueViewProps> = ({
         />
       )}
 
-      {/* ==================== 1. CANDY PALETTE REMIXER & HTML EXPORT BAR ==================== */}
-      <div
-        className="px-4 sm:px-7 py-3.5 border-b-[3px] theme-border flex flex-wrap items-center justify-between gap-3"
-        style={{ backgroundColor: zTheme.cardBg }}
-      >
-        <div className="flex items-center gap-2 flex-wrap">
-          <span
-            style={{
-              backgroundColor: zTheme.tickerBg,
-              color: zTheme.heroYellow,
-            }}
-            className="font-mono-zine text-xs font-bold uppercase px-2.5 py-1 rounded-full"
-          >
-            🎨 Zine Vibe:
-          </span>
-          {ZINE_PALETTES.map((zp) => {
-            const active = zp.finishId === issue.zinePaletteId;
-            return (
-              <button
-                key={zp.finishId}
-                type="button"
-                onClick={() => {
-                  playZineBlip(820);
-                  setVibeCustomized(true);
-                  onUpdatePalette?.(zp.finishId);
-                }}
-                className={`px-3 py-1 rounded-full text-xs font-bold border-2 theme-border transition-all cursor-pointer flex items-center gap-1.5 ${
-                  active
-                    ? '-translate-y-0.5 scale-105'
-                    : 'opacity-85 hover:opacity-100 hover:-translate-y-0.5'
-                }`}
-                style={{
-                  backgroundColor: active ? zp.heroYellow : zp.paperBg,
-                  color: zp.ink,
-                  boxShadow: active ? '3px 3px 0 var(--ui-border)' : undefined,
-                }}
-              >
-                <span>{zp.emoji}</span>
-                <span className="hidden sm:inline">{zp.name}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {!readerMode && (
-          <div className="flex flex-wrap items-center gap-2">
-            {onSaveToShelf && (
-              <button
-                type="button"
-                onClick={() => void onSaveToShelf()}
-                disabled={isSavingShelf}
-                className="pop-btn px-4 py-2 font-display font-extrabold text-xs sm:text-sm uppercase tracking-wide flex items-center gap-2 cursor-pointer"
-                style={{
-                  backgroundColor: zTheme.popPink,
-                  color: zTheme.popPinkInk,
-                }}
-              >
-                <Save className="w-4 h-4 stroke-[2.5]" />
-                {isSavingShelf
-                  ? 'Saving...'
-                  : isSavedOnShelf
-                  ? '✓ Update on Zine Shelf'
-                  : 'Save to Zine Shelf'}
-              </button>
-            )}
-
-            <button
-              type="button"
-              onClick={handleDownloadStandaloneHtml}
-              disabled={isExportingHtml}
-              className="pop-btn px-4 py-2 font-display font-extrabold text-xs sm:text-sm uppercase tracking-wide flex items-center gap-2 cursor-pointer"
-              style={{
-                backgroundColor: zTheme.popLime,
-                color: zTheme.popLimeInk,
-              }}
-            >
-              <Download className="w-4 h-4 stroke-[2.5]" />
-              {exportMsg || 'Download .HTML Zine'}
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* ==================== MAIN ZINE PLAYGROUND CANVAS ==================== */}
+      {/* ==================== MAIN ZINE PLAYGROUND CANVAS (OPENS IMMEDIATELY WITH HERO CINEMA!) ==================== */}
       <div className="p-3 sm:p-6 lg:p-7 space-y-8 sm:space-y-10 halftone-dots">
         {/* ==================== 2. TOP HERO LEAD (FULL 12-COLUMN WIDTH): 16:9 1080P CINEMA + DOCKED BOOMBOX ==================== */}
         <section className="space-y-5">
@@ -1882,76 +1802,6 @@ export const ZineIssueView: React.FC<ZineIssueViewProps> = ({
           accent3={zTheme.popCyan}
           accent3Ink={zTheme.popCyanInk}
         />
-
-        {/* ==================== 8. FINISH & SAVE ISSUE BAR ==================== */}
-        {!readerMode && (
-          <section
-            className="pop-card p-5 sm:p-6 flex flex-wrap items-center justify-between gap-4"
-            style={{ backgroundColor: zTheme.mastheadBg, color: zTheme.mastheadInk }}
-          >
-            <div className="space-y-0.5">
-              <div className="font-mono-zine text-xs font-black uppercase opacity-80">
-                ★ ISSUE #{issue.issueNumber} READY TO PUBLISH
-              </div>
-              <h3 className="font-display text-xl sm:text-2xl font-extrabold uppercase">
-                Save This Zine to Your Shelf or Google Drive
-              </h3>
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2.5">
-              {onSaveToShelf && (
-                <button
-                  type="button"
-                  onClick={() => void onSaveToShelf()}
-                  disabled={isSavingShelf}
-                  className="pop-btn px-5 py-2.5 font-display font-extrabold text-sm uppercase flex items-center gap-2 cursor-pointer"
-                  style={{
-                    backgroundColor: zTheme.popPink,
-                    color: zTheme.popPinkInk,
-                  }}
-                >
-                  <Save className="w-4 h-4 stroke-[2.5]" />
-                  <span>
-                    {isSavingShelf
-                      ? 'Saving...'
-                      : isSavedOnShelf
-                      ? '✓ Saved on Zine Shelf (Update)'
-                      : 'Save to Zine Shelf'}
-                  </span>
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={handleDownloadStandaloneHtml}
-                disabled={isExportingHtml}
-                className="pop-btn px-5 py-2.5 font-display font-extrabold text-sm uppercase flex items-center gap-2 cursor-pointer"
-                style={{
-                  backgroundColor: zTheme.popLime,
-                  color: zTheme.popLimeInk,
-                }}
-              >
-                <Download className="w-4 h-4 stroke-[2.5]" />
-                <span>{exportMsg || 'Download .HTML Zine'}</span>
-              </button>
-
-              {onExportForDrive && (
-                <button
-                  type="button"
-                  onClick={() => void onExportForDrive()}
-                  className="pop-btn px-4 py-2.5 font-mono-zine text-xs font-bold uppercase flex items-center gap-1.5 cursor-pointer"
-                  style={{
-                    backgroundColor: zTheme.popCyan,
-                    color: zTheme.popCyanInk,
-                  }}
-                >
-                  <Download className="w-4 h-4" />
-                  <span>Save Drive Pack (.json)</span>
-                </button>
-              )}
-            </div>
-          </section>
-        )}
 
         {/* ==================== 9. OPTIONAL CLASSIC SERIES 2 INSERT CARD (COLLAPSIBLE) ==================== */}
         <section

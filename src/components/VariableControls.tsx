@@ -254,18 +254,18 @@ export const VariableControls: React.FC<VariableControlsProps> = ({
 
       {/* Pure Bad Guy Focus Strip (100% Bad Guys Only • Zero Human Heroes!) */}
       <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-zinc-800/80 text-xs font-mono">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 max-w-full min-w-0">
           {/* Bad Guy Pill + Stockpile Browser + Swap */}
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-pink-950/75 border border-pink-500/40 text-pink-200">
+          <div className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg bg-pink-950/75 border border-pink-500/40 text-pink-200 max-w-full min-w-0">
             <Ghost className="w-3.5 h-3.5 text-pink-400 shrink-0" />
-            <span className="text-[11px] uppercase text-pink-400 font-bold">Bad Guy:</span>
-            <span className="font-bold text-white truncate max-w-[200px] sm:max-w-[300px]">
+            <span className="text-[11px] uppercase text-pink-400 font-bold shrink-0">Bad Guy:</span>
+            <span className="font-bold text-white truncate max-w-[130px] sm:max-w-[300px] min-w-0">
               {anomaly}
             </span>
             <button
               type="button"
               onClick={() => openLibraryWithTab('anomalies')}
-              className="ml-0.5 px-1.5 py-0.5 rounded bg-pink-500/25 hover:bg-pink-500/40 border border-pink-400/40 text-[10px] font-bold text-pink-200 hover:text-white cursor-pointer transition-colors"
+              className="ml-0.5 px-1.5 py-0.5 rounded bg-pink-500/25 hover:bg-pink-500/40 border border-pink-400/40 text-[10px] font-bold text-pink-200 hover:text-white cursor-pointer transition-colors shrink-0 tabular-stats"
               title="Browse, search, or add to your 200+ Bad Guy Stockpile"
             >
               {retroOptionManager.getAnomalies('all').length} Stockpile
@@ -274,7 +274,7 @@ export const VariableControls: React.FC<VariableControlsProps> = ({
               <button
                 type="button"
                 onClick={onSwapVillain}
-                className="p-1 rounded bg-zinc-900/90 hover:bg-zinc-800 text-pink-300 hover:text-white cursor-pointer"
+                className="p-1 rounded bg-zinc-900/90 hover:bg-zinc-800 text-pink-300 hover:text-white cursor-pointer shrink-0"
                 title="Swap to a different Bad Guy Monster"
               >
                 <RefreshCw className="w-3 h-3" />
@@ -283,9 +283,9 @@ export const VariableControls: React.FC<VariableControlsProps> = ({
           </div>
 
           {/* Active Location Pill */}
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900/80 border border-zinc-700/70 text-zinc-200">
+          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-zinc-900/80 border border-zinc-700/70 text-zinc-200 max-w-full min-w-0">
             <MapPin className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
-            <span className="font-semibold text-zinc-200 truncate max-w-[180px] sm:max-w-[260px]">
+            <span className="font-semibold text-zinc-200 truncate max-w-[240px] sm:max-w-[260px] min-w-0">
               {location}
             </span>
           </div>

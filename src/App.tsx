@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Header } from './components/Header';
+import { Header, WorkspaceMode } from './components/Header';
 import { VariableControls } from './components/VariableControls';
 import { EncounterDisplay } from './components/EncounterDisplay';
 import { RunHistory } from './components/RunHistory';
@@ -12,6 +12,7 @@ import { retroOptionManager } from './utils/shuffleBag';
 import { generateProceduralEncounter, generateThemedCardSetBatch, getNextRotatedThemeSetId } from './engine/procedural';
 import { THEME_SETS, MUTABLE_ECHO_THEME_SETS, getThemeSetById, getThemeSetsForUniverse, isMutableEchoTheme, UniverseId } from './data/themeSets';
 import { UiThemeId, getUiTheme, getUiThemeCssVars } from './data/uiThemes';
+import { ZinePaletteId, getZinePalette } from './data/zinePalettes';
 import { ZineIssueData, buildZineIssueFromEncounter } from './engine/zineEngine';
 import {
   ZineShelfRecord,
@@ -67,6 +68,7 @@ export default function App() {
 
   // Zine-First top-level tabs: 'zine' (default!), 'shelf', 'encounter', 'cards', 'videos', or 'checklist'
   const [viewMode, setViewMode] = useState<'zine' | 'shelf' | 'encounter' | 'cards' | 'videos' | 'checklist'>('zine');
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>('studio');
   const [showBonusCardTabs, setShowBonusCardTabs] = useState<boolean>(false);
 
   // Full-canvas Backdrop UI Theme (persisted in localStorage, defaulting to Pop-Zine)
@@ -79,11 +81,28 @@ export default function App() {
   });
   const uiTheme = getUiTheme(uiThemeId);
 
+  // Unified Zine Accent Palette (lives in the same sticky Header 🎨 Vibe popover!)
+  const [zinePaletteId, setZinePaletteId] = useState<ZinePaletteId>(() =>
+    getZinePalette(currentEncounter.card_theme).finishId
+  );
+  const [zinePaletteCustomized, setZinePaletteCustomized] = useState<boolean>(false);
+
   const handleSelectUiTheme = (nextId: UiThemeId) => {
     setUiThemeId(nextId);
+    setZinePaletteCustomized(false);
     if (typeof window !== 'undefined') {
       localStorage.setItem('199x_zine_backdrop_theme', nextId);
     }
+  };
+
+  const handleSelectZinePalette = (nextPalId: ZinePaletteId) => {
+    setZinePaletteId(nextPalId);
+    setZinePaletteCustomized(true);
+  };
+
+  const handleSelectWorkspaceMode = (mode: WorkspaceMode) => {
+    setWorkspaceMode(mode);
+    setViewMode('zine');
   };
 
   // Zine Shelf IndexedDB state
@@ -604,12 +623,12 @@ export default function App() {
         backgroundSize: uiTheme.bgSize,
         color: uiTheme.canvasText,
       }}
-      className={`min-h-screen font-sans selection:bg-pink-500 selection:text-white relative overflow-x-hidden transition-colors duration-300 ${
+      className={`min-h-screen font-zine-sans selection:bg-pink-500 selection:text-white relative overflow-x-clip transition-colors duration-300 ${
         crtEnabled && uiTheme.isDark ? "crt-flicker" : ""
       }`}
     >
       {crtEnabled && uiTheme.isDark && (
-        <div className="crt-scanlines fixed inset-0 z-50 pointer-events-none opacity-35" />
+        <div className="crt-scanlines fixed inset-0 z-40 pointer-events-none opacity-35" />
       )}
 
       <Header 
@@ -622,130 +641,154 @@ export default function App() {
         isGenerating={isGenerating}
         uiTheme={uiTheme}
         onSelectUiTheme={handleSelectUiTheme}
+        zinePaletteId={zinePaletteId}
+        zinePaletteCustomized={zinePaletteCustomized}
+        onSelectZinePalette={handleSelectZinePalette}
+        onResetZinePalette={() => setZinePaletteCustomized(false)}
+        workspaceMode={workspaceMode}
+        isShelfOpen={viewMode === 'shelf'}
+        onSelectWorkspaceMode={handleSelectWorkspaceMode}
       />
 
-      <main className="w-full px-4 sm:px-6 lg:px-8 xl:px-10 py-4 space-y-4">
-        {/* Zine-First Top Navigation */}
-        <div
-          style={{
-            backgroundColor: uiTheme.middleBg,
-            borderColor: uiTheme.borderColor,
-            boxShadow: !uiTheme.isDark ? `5px 5px 0px ${uiTheme.borderColor}` : undefined,
-          }}
-          className="flex flex-wrap items-center justify-between gap-2 p-2 rounded-2xl border-[2.5px] backdrop-blur-sm transition-colors duration-300"
-        >
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              id="tab-zine-issue-view"
-              onClick={() => setViewMode('zine')}
-              className={`px-4 py-2 rounded-xl border-2 font-mono text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                viewMode === 'zine'
-                  ? "bg-[#FFE600] border-black text-zinc-950 shadow-[3px_3px_0px_#000]"
-                  : "bg-zinc-900/90 border-zinc-700 text-yellow-300 hover:bg-zinc-800"
-              }`}
-            >
-              <BookOpen className="w-4 h-4" />
-              <span>1. Current Story Zine</span>
-            </button>
+      <main className="w-full px-3 sm:px-6 lg:px-8 xl:px-10 py-3 sm:py-4 space-y-4">
+        {/* Optional Legacy Bonus Card Tools Drawer (only shown when expanded or viewing a card/binder tab) */}
+        {(showBonusCardTabs || (viewMode !== 'zine' && viewMode !== 'shelf')) && (
+          <div
+            style={{
+              backgroundColor: uiTheme.middleBg,
+              borderColor: uiTheme.borderColor,
+            }}
+            className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border-2 backdrop-blur-sm"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setViewMode('encounter')}
+                className={`px-3 py-1.5 rounded-xl border-2 font-mono-zine text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  viewMode === 'encounter'
+                    ? "bg-gradient-to-r from-pink-600 to-purple-600 border-black text-white shadow-[2px_2px_0px_#000]"
+                    : "bg-zinc-900/85 border-zinc-700 text-zinc-300 hover:text-white"
+                }`}
+              >
+                <Dices className="w-3.5 h-3.5 text-pink-300" />
+                <span>Card Studio</span>
+              </button>
 
-            <button
-              type="button"
-              id="tab-zine-shelf-view"
-              onClick={() => setViewMode('shelf')}
-              className={`px-4 py-2 rounded-xl border-2 font-mono text-xs font-black transition-all flex items-center justify-center gap-2 cursor-pointer ${
-                viewMode === 'shelf'
-                  ? "bg-[#FF2A85] border-black text-white shadow-[3px_3px_0px_#000]"
-                  : "bg-zinc-900/90 border-zinc-700 text-pink-300 hover:bg-zinc-800"
-              }`}
-            >
-              <FolderArchive className="w-4 h-4" />
-              <span>2. Saved Zine Shelf ({shelfRecords.length})</span>
-            </button>
-          </div>
+              <button
+                type="button"
+                id="tab-trapper-keeper-front"
+                onClick={() => setViewMode('cards')}
+                className={`px-3 py-1.5 rounded-xl border-2 font-mono-zine text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  viewMode === 'cards'
+                    ? "bg-gradient-to-r from-purple-700 via-pink-700 to-indigo-700 border-black text-white shadow-[2px_2px_0px_#000]"
+                    : "bg-zinc-900/85 border-zinc-700 text-zinc-300 hover:text-purple-300"
+                }`}
+              >
+                <Film className="w-3.5 h-3.5 text-purple-400" />
+                <span>Binder (Front)</span>
+              </button>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {(showBonusCardTabs || (viewMode !== 'zine' && viewMode !== 'shelf')) && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => setViewMode('encounter')}
-                  className={`px-3 py-1.5 rounded-xl border-2 font-mono text-[11px] font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                    viewMode === 'encounter'
-                      ? "bg-gradient-to-r from-pink-600 to-purple-600 border-black text-white shadow-[3px_3px_0px_#000]"
-                      : "bg-zinc-900/85 border-zinc-700 text-zinc-300 hover:text-white"
-                  }`}
-                >
-                  <Dices className="w-3.5 h-3.5 text-pink-300" />
-                  <span>Card Studio</span>
-                </button>
+              <button
+                type="button"
+                id="tab-trapper-keeper-back"
+                onClick={() => setViewMode('videos')}
+                className={`px-3 py-1.5 rounded-xl border-2 font-mono-zine text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  viewMode === 'videos'
+                    ? "bg-gradient-to-r from-pink-700 via-purple-700 to-cyan-700 border-black text-white shadow-[2px_2px_0px_#000]"
+                    : "bg-zinc-900/85 border-zinc-700 text-zinc-300 hover:text-pink-300"
+                }`}
+              >
+                <FolderArchive className="w-3.5 h-3.5 text-pink-400" />
+                <span>Binder (Back)</span>
+              </button>
 
-                <button
-                  type="button"
-                  id="tab-trapper-keeper-front"
-                  onClick={() => setViewMode('cards')}
-                  className={`px-3 py-1.5 rounded-xl border-2 font-mono text-[11px] font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                    viewMode === 'cards'
-                      ? "bg-gradient-to-r from-purple-700 via-pink-700 to-indigo-700 border-black text-white shadow-[3px_3px_0px_#000]"
-                      : "bg-zinc-900/85 border-zinc-700 text-zinc-300 hover:text-purple-300"
-                  }`}
-                >
-                  <Film className="w-3.5 h-3.5 text-purple-400" />
-                  <span>Binder (Front)</span>
-                </button>
-
-                <button
-                  type="button"
-                  id="tab-trapper-keeper-back"
-                  onClick={() => setViewMode('videos')}
-                  className={`px-3 py-1.5 rounded-xl border-2 font-mono text-[11px] font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                    viewMode === 'videos'
-                      ? "bg-gradient-to-r from-pink-700 via-purple-700 to-cyan-700 border-black text-white shadow-[3px_3px_0px_#000]"
-                      : "bg-zinc-900/85 border-zinc-700 text-zinc-300 hover:text-pink-300"
-                  }`}
-                >
-                  <FolderArchive className="w-3.5 h-3.5 text-pink-400" />
-                  <span>Binder (Back)</span>
-                </button>
-
-                <button
-                  type="button"
-                  id="tab-master-checklist"
-                  onClick={() => setViewMode('checklist')}
-                  className={`px-3 py-1.5 rounded-xl border-2 font-mono text-[11px] font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
-                    viewMode === 'checklist'
-                      ? "bg-gradient-to-r from-amber-600 to-yellow-500 border-black text-zinc-950 shadow-[3px_3px_0px_#000]"
-                      : "bg-zinc-900/85 border-zinc-700 text-zinc-300 hover:text-yellow-300"
-                  }`}
-                >
-                  <CheckSquare className="w-3.5 h-3.5 text-yellow-400" />
-                  <span>Checklist</span>
-                </button>
-              </>
-            )}
+              <button
+                type="button"
+                id="tab-master-checklist"
+                onClick={() => setViewMode('checklist')}
+                className={`px-3 py-1.5 rounded-xl border-2 font-mono-zine text-[11px] font-bold transition-all flex items-center justify-center gap-1.5 cursor-pointer ${
+                  viewMode === 'checklist'
+                    ? "bg-gradient-to-r from-amber-600 to-yellow-500 border-black text-zinc-950 shadow-[2px_2px_0px_#000]"
+                    : "bg-zinc-900/85 border-zinc-700 text-zinc-300 hover:text-yellow-300"
+                }`}
+              >
+                <CheckSquare className="w-3.5 h-3.5 text-yellow-400" />
+                <span>Checklist</span>
+              </button>
+            </div>
 
             <button
               type="button"
               onClick={() => {
-                if (viewMode !== 'zine' && viewMode !== 'shelf') {
-                  setViewMode('zine');
-                  setShowBonusCardTabs(false);
-                } else {
-                  setShowBonusCardTabs((prev) => !prev);
-                }
+                setViewMode('zine');
+                setShowBonusCardTabs(false);
               }}
-              className="px-2.5 py-1.5 rounded-xl border font-mono text-[11px] font-bold bg-zinc-900/75 border-zinc-700 text-zinc-400 hover:text-zinc-200 transition-all cursor-pointer"
-              title="Show or hide optional single-card & binder views"
+              className="px-2.5 py-1 rounded-lg border font-mono-zine text-[11px] font-bold bg-zinc-900/75 border-zinc-700 text-zinc-300 hover:text-white cursor-pointer flex items-center gap-1"
             >
-              {showBonusCardTabs || (viewMode !== 'zine' && viewMode !== 'shelf')
-                ? '✕ Hide Card Tools'
-                : '🃏 Bonus Card Tools'}
+              <BookOpen className="w-3.5 h-3.5" />
+              <span>✕ Back to Zine</span>
             </button>
           </div>
-        </div>
+        )}
 
-        {/* Single-Story Roll Bar on Zine Issue (no multi-card strip!) */}
-        {(viewMode === 'zine' || viewMode === 'encounter') && (
+        {/* ZINE ISSUE VIEW, STUDIO WORKBENCH & ZINE SHELF (PRIMARY — hairline strip sits directly under sticky header) */}
+        {(viewMode === 'zine' || viewMode === 'shelf') && (
+          <ZineStudioTab
+            encounter={currentEncounter}
+            uiTheme={uiTheme}
+            zinePaletteId={zinePaletteId}
+            zinePaletteCustomized={zinePaletteCustomized}
+            onSelectZinePalette={handleSelectZinePalette}
+            workspaceMode={workspaceMode}
+            onSelectWorkspaceMode={handleSelectWorkspaceMode}
+            shelfRecords={shelfRecords}
+            hydratedShelfIssues={hydratedShelfIssues}
+            onRefreshShelf={refreshZineShelf}
+            onOpenPocketReader={() => setReaderOverride('force-reader')}
+            onLiveDraftChange={setLiveZineDraft}
+            onLoadShelfEncounter={handleLoadShelfEncounter}
+            activeSubTab={viewMode === 'shelf' ? 'shelf' : 'builder'}
+            onSubTabChange={(sub) => setViewMode(sub === 'shelf' ? 'shelf' : 'zine')}
+            showBonusCardTabs={showBonusCardTabs}
+            onToggleBonusCardTabs={() => setShowBonusCardTabs((prev) => !prev)}
+            storyRollerSlot={
+              workspaceMode === 'studio' && viewMode === 'zine' ? (
+                <VariableControls 
+                  location={location}
+                  anomaly={anomaly}
+                  improvisedGear={improvisedGear}
+                  character={character}
+                  heroLocked={heroLocked}
+                  onToggleHeroLocked={() => setHeroLocked((prev) => !prev)}
+                  onSwapHero={handleSwapHeroOnly}
+                  onSwapVillain={handleSwapVillainOnly}
+                  onPickVillain={handleSelectSpecificVillain}
+                  artStyle={artStyle}
+                  activeThemeId={activeThemeId}
+                  activeUniverse={activeUniverse}
+                  uiTheme={uiTheme}
+                  onLocationChange={setLocation}
+                  onAnomalyChange={setAnomaly}
+                  onImprovisedGearChange={setImprovisedGear}
+                  onCharacterChange={setCharacter}
+                  onArtStyleChange={setArtStyle}
+                  onSelectThemeSet={handleSelectThemeSet}
+                  onBatchRollThemeSet={handleBatchRollThemeSet}
+                  onRandomizeAll={handleRandomizeAll}
+                  onQuickRollSingleCard={handleQuickRollSingleCard}
+                  onStartRolling={handleStartRolling}
+                  onStopRolling={handleStopRolling}
+                  onGenerate={handleGenerate}
+                  isGenerating={isGenerating}
+                  isRolling={isRolling}
+                />
+              ) : null
+            }
+          />
+        )}
+
+        {/* BONUS CARD STUDIO ROLLER */}
+        {viewMode === 'encounter' && (
           <div className="space-y-4">
             <VariableControls 
               location={location}
@@ -776,32 +819,13 @@ export default function App() {
               isGenerating={isGenerating}
               isRolling={isRolling}
             />
-
-            {viewMode === 'encounter' && (
-              <RunHistory 
-                history={history}
-                currentIndex={historyIndex}
-                onSelectEncounter={handleSelectFromHistory}
-                onClearHistory={handleClearHistory}
-              />
-            )}
+            <RunHistory 
+              history={history}
+              currentIndex={historyIndex}
+              onSelectEncounter={handleSelectFromHistory}
+              onClearHistory={handleClearHistory}
+            />
           </div>
-        )}
-
-        {/* ZINE ISSUE VIEW & ZINE SHELF (PRIMARY) */}
-        {(viewMode === 'zine' || viewMode === 'shelf') && (
-          <ZineStudioTab
-            encounter={currentEncounter}
-            uiTheme={uiTheme}
-            shelfRecords={shelfRecords}
-            hydratedShelfIssues={hydratedShelfIssues}
-            onRefreshShelf={refreshZineShelf}
-            onOpenPocketReader={() => setReaderOverride('force-reader')}
-            onLiveDraftChange={setLiveZineDraft}
-            onLoadShelfEncounter={handleLoadShelfEncounter}
-            activeSubTab={viewMode === 'shelf' ? 'shelf' : 'builder'}
-            onSubTabChange={(sub) => setViewMode(sub === 'shelf' ? 'shelf' : 'zine')}
-          />
         )}
 
         {/* BONUS CARD STUDIO */}
