@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Play,
   Pause,
@@ -6,6 +7,8 @@ import {
   VolumeX,
   Download,
   Maximize2,
+  ZoomIn,
+  ZoomOut,
   X,
   ChevronLeft,
   ChevronRight,
@@ -548,35 +551,122 @@ export const ZineIssueView: React.FC<ZineIssueViewProps> = ({
     window.setTimeout(() => setWaveAmpBoost(0), 900);
   };
 
-  // Fullscreen 2K Lightbox Modal State (indexes into presentShots)
+  // Interactive Pop-Out 2K Lightbox State (portal-mounted at z-[120] so Close is ALWAYS clickable!)
+  type LightboxFxId = 'crisp' | 'crt' | 'holo' | 'blacklight';
   const [lightboxPos, setLightboxPos] = useState<number | null>(null);
+  const [lightboxZoomed, setLightboxZoomed] = useState(false);
+  const [lightboxPan, setLightboxPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [lightboxTiltEnabled, setLightboxTiltEnabled] = useState(true);
+  const [lightboxTilt, setLightboxTilt] = useState<{ rx: number; ry: number; gx: number; gy: number }>({
+    rx: 0,
+    ry: 0,
+    gx: 50,
+    gy: 50,
+  });
+  const [lightboxFx, setLightboxFx] = useState<LightboxFxId>('crisp');
+  const [lightboxAutoPlay, setLightboxAutoPlay] = useState(false);
+  const lightboxDragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    startX: number;
+    startY: number;
+    origX: number;
+    origY: number;
+  }>({ active: false, moved: false, startX: 0, startY: 0, origX: 0, origY: 0 });
+  const lightboxSwipeRef = useRef<{ startX: number; startY: number } | null>(null);
+
+  const closeLightbox = () => {
+    playZineBlip(680);
+    setLightboxPos(null);
+    setLightboxZoomed(false);
+    setLightboxPan({ x: 0, y: 0 });
+    setLightboxAutoPlay(false);
+    setLightboxTilt({ rx: 0, ry: 0, gx: 50, gy: 50 });
+  };
+
+  const stepLightbox = (delta: number) => {
+    if (presentShots.length <= 1) return;
+    playZineBlip(delta > 0 ? 920 : 820);
+    setLightboxZoomed(false);
+    setLightboxPan({ x: 0, y: 0 });
+    setLightboxTilt({ rx: 0, ry: 0, gx: 50, gy: 50 });
+    setLightboxPos((prev) =>
+      prev === null ? 0 : (prev + delta + presentShots.length) % presentShots.length
+    );
+  };
+
+  const jumpLightbox = (idx: number) => {
+    playZineBlip(880);
+    setLightboxZoomed(false);
+    setLightboxPan({ x: 0, y: 0 });
+    setLightboxTilt({ rx: 0, ry: 0, gx: 50, gy: 50 });
+    setLightboxPos(idx);
+  };
+
+  // Lock body scroll & handle keyboard shortcuts while lightbox is open
   useEffect(() => {
     if (lightboxPos === null) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setLightboxPos(null);
-      if (e.key === 'ArrowRight' && presentShots.length > 0) {
-        setLightboxPos((prev) =>
-          prev === null ? 0 : (prev + 1) % presentShots.length
-        );
+      if (e.key === 'Escape') closeLightbox();
+      if (e.key === 'ArrowRight' && presentShots.length > 1) {
+        stepLightbox(1);
       }
-      if (e.key === 'ArrowLeft' && presentShots.length > 0) {
-        setLightboxPos((prev) =>
-          prev === null
-            ? 0
-            : (prev - 1 + presentShots.length) % presentShots.length
-        );
+      if (e.key === 'ArrowLeft' && presentShots.length > 1) {
+        stepLightbox(-1);
+      }
+      if (e.key === ' ' || e.key === 'z' || e.key === 'Z') {
+        e.preventDefault();
+        setLightboxZoomed((z) => {
+          if (z) setLightboxPan({ x: 0, y: 0 });
+          return !z;
+        });
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKey);
+    };
   }, [lightboxPos, presentShots.length]);
+
+  // Optional slideshow auto-play inside the pop-out viewer
+  useEffect(() => {
+    if (lightboxPos === null || !lightboxAutoPlay || presentShots.length <= 1) return;
+    const timer = window.setInterval(() => {
+      setLightboxZoomed(false);
+      setLightboxPan({ x: 0, y: 0 });
+      setLightboxPos((prev) =>
+        prev === null ? 0 : (prev + 1) % presentShots.length
+      );
+    }, 3200);
+    return () => window.clearInterval(timer);
+  }, [lightboxPos, lightboxAutoPlay, presentShots.length]);
 
   const openShotInLightbox = (slotIdx: number) => {
     const pos = presentShots.findIndex((p) => p.slotIdx === slotIdx);
     if (pos >= 0) {
-      playZineBlip(940);
+      playZineResonanceChime();
+      setLightboxZoomed(false);
+      setLightboxPan({ x: 0, y: 0 });
+      setLightboxTilt({ rx: 0, ry: 0, gx: 50, gy: 50 });
+      setLightboxAutoPlay(false);
       setLightboxPos(pos);
     }
+  };
+
+  const handleSaveLightboxPlate = () => {
+    if (lightboxPos === null || !presentShots[lightboxPos]) return;
+    playZineBlip(960);
+    const active = presentShots[lightboxPos];
+    const link = document.createElement('a');
+    link.href = active.url;
+    link.download = `199X_Issue_${issue.issueNumber}_Panel_0${active.slotIdx + 1}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
   };
 
   // Export Standalone HTML Zine State
@@ -799,14 +889,25 @@ export const ZineIssueView: React.FC<ZineIssueViewProps> = ({
             if (src) openShotInLightbox(slotIdx);
             else if (!readerMode) onClickUploadSlot?.(slotKey);
           }}
-          className="aspect-[16/10] w-full rounded-xl border-[2.5px] theme-border overflow-hidden bg-[#121212] flex items-center justify-center cursor-pointer"
+          className="group relative aspect-[16/10] w-full rounded-xl border-[2.5px] theme-border overflow-hidden bg-[#121212] flex items-center justify-center cursor-pointer"
         >
           {src ? (
-            <img
-              src={src}
-              alt={meta.badge}
-              className="w-full h-full object-cover hover:scale-105 transition-transform duration-500"
-            />
+            <>
+              <img
+                src={src}
+                alt={meta.badge}
+                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+              />
+              <span
+                style={{
+                  backgroundColor: zTheme.heroYellow,
+                  color: zTheme.heroYellowInk,
+                }}
+                className="pointer-events-none absolute bottom-2 right-2 px-2.5 py-1 rounded-full border-2 border-[#121212] font-display text-[10px] font-bold uppercase tracking-wide shadow-[2px_2px_0px_#121212] opacity-0 group-hover:opacity-100 translate-y-1 group-hover:translate-y-0 transition-all flex items-center gap-1"
+              >
+                <Maximize2 className="w-3 h-3" /> Pop Out
+              </span>
+            </>
           ) : (
             <div className="text-center p-4 font-mono-zine text-xs text-zinc-400 space-y-1">
               <ImageIcon className="w-6 h-6 mx-auto text-cyan-400 opacity-80" />
@@ -867,9 +968,13 @@ export const ZineIssueView: React.FC<ZineIssueViewProps> = ({
               <button
                 type="button"
                 onClick={() => openShotInLightbox(slotIdx)}
-                className="font-mono-zine text-xs font-bold underline cursor-pointer"
+                style={{
+                  backgroundColor: zTheme.surfaceElevated,
+                  color: zTheme.ink,
+                }}
+                className="px-2 py-0.5 rounded-lg border-2 theme-border font-mono-zine text-[10px] font-bold uppercase flex items-center gap-1 cursor-pointer hover:brightness-110 transition-all"
               >
-                2K ⤢
+                <Maximize2 className="w-3 h-3" /> Pop Out
               </button>
             )}
           </div>
@@ -1859,87 +1964,435 @@ export const ZineIssueView: React.FC<ZineIssueViewProps> = ({
         </section>
       </div>
 
-      {/* ==================== FULLSCREEN 2K POP-ZINE LIGHTBOX MODAL ==================== */}
-      {lightboxPos !== null && presentShots[lightboxPos] && (
-        <div
-          onClick={() => setLightboxPos(null)}
-          className="fixed inset-0 z-50 bg-[#121212]/90 backdrop-blur-sm flex items-center justify-center p-4 sm:p-8"
-        >
+      {/* ==================== INTERACTIVE 2K POP-ZINE LIGHTBOX MODAL (PORTAL AT z-[120]) ==================== */}
+      {lightboxPos !== null &&
+        presentShots[lightboxPos] &&
+        typeof document !== 'undefined' &&
+        createPortal(
           <div
-            onClick={(e) => e.stopPropagation()}
-            style={{ backgroundColor: zTheme.surfaceBg, color: zTheme.ink }}
-            className="relative max-w-[94vw] w-full pop-card p-3 sm:p-5 space-y-3"
+            id="zine-lightbox-backdrop"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Interactive Zine Image Viewer"
+            onClick={closeLightbox}
+            style={
+              {
+                '--ui-border': zTheme.border,
+                '--ui-shadow': zTheme.border,
+              } as React.CSSProperties
+            }
+            className="animate-lightbox-backdrop fixed inset-0 z-[120] bg-[#09090d]/92 backdrop-blur-md flex items-center justify-center p-2.5 sm:p-5"
           >
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <span
-                className="px-3.5 py-1 rounded-full border-2 theme-border font-mono-zine text-xs font-bold uppercase"
-                style={{
-                  backgroundColor: zTheme.heroYellow,
-                  color: zTheme.heroYellowInk,
-                }}
-              >
-                {SHOT_STICKERS[presentShots[lightboxPos].slotIdx]?.badge} (
-                {lightboxPos + 1} / {presentShots.length})
-              </span>
+            <div
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                backgroundColor: zTheme.surfaceBg,
+                color: zTheme.ink,
+                borderColor: zTheme.border,
+              }}
+              className="animate-lightbox-pop relative w-full max-w-[min(1080px,95vw)] max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2.5rem)] pop-card p-3 sm:p-4 flex flex-col gap-2.5 overflow-hidden"
+            >
+              {/* TOP TOOLBAR (ALWAYS VISIBLE & CLICKABLE ABOVE ALL HEADERS) */}
+              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    className="px-3 py-1 rounded-full border-2 theme-border font-display text-xs font-bold uppercase tracking-wide truncate max-w-[210px] sm:max-w-[360px]"
+                    style={{
+                      backgroundColor: zTheme.heroYellow,
+                      color: zTheme.heroYellowInk,
+                    }}
+                  >
+                    {SHOT_STICKERS[presentShots[lightboxPos].slotIdx]?.badge}
+                  </span>
+                  <span className="font-mono-zine text-xs font-bold tabular-stats opacity-80 shrink-0">
+                    {lightboxPos + 1} / {presentShots.length}
+                  </span>
+                </div>
 
-              <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playZineBlip(lightboxZoomed ? 760 : 940);
+                      setLightboxZoomed((prev) => {
+                        if (prev) setLightboxPan({ x: 0, y: 0 });
+                        return !prev;
+                      });
+                    }}
+                    style={{
+                      backgroundColor: lightboxZoomed
+                        ? zTheme.popCyan
+                        : zTheme.surfaceElevated,
+                      color: lightboxZoomed ? zTheme.popCyanInk : zTheme.ink,
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl border-2 theme-border font-mono-zine text-[11px] font-bold uppercase flex items-center gap-1 cursor-pointer hover:brightness-105"
+                    title="Toggle 2× zoom (drag to pan when zoomed)"
+                  >
+                    {lightboxZoomed ? (
+                      <>
+                        <ZoomOut className="w-3.5 h-3.5" /> 1×
+                      </>
+                    ) : (
+                      <>
+                        <ZoomIn className="w-3.5 h-3.5" /> 2×
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      playZineBlip(880);
+                      setLightboxTiltEnabled((prev) => {
+                        if (prev) setLightboxTilt({ rx: 0, ry: 0, gx: 50, gy: 50 });
+                        return !prev;
+                      });
+                    }}
+                    style={{
+                      backgroundColor: lightboxTiltEnabled
+                        ? zTheme.popLime
+                        : zTheme.surfaceElevated,
+                      color: lightboxTiltEnabled ? zTheme.popLimeInk : zTheme.ink,
+                    }}
+                    className="hidden sm:inline-flex px-2.5 py-1.5 rounded-xl border-2 theme-border font-mono-zine text-[11px] font-bold uppercase items-center gap-1 cursor-pointer hover:brightness-105"
+                    title="Toggle interactive 3D collector-print tilt & holo sheen"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" /> 3D Tilt
+                  </button>
+
+                  {presentShots.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        playZineBlip(900);
+                        setLightboxAutoPlay((prev) => !prev);
+                      }}
+                      style={{
+                        backgroundColor: lightboxAutoPlay
+                          ? zTheme.heroYellow
+                          : zTheme.surfaceElevated,
+                        color: lightboxAutoPlay
+                          ? zTheme.heroYellowInk
+                          : zTheme.ink,
+                      }}
+                      className="px-2.5 py-1.5 rounded-xl border-2 theme-border font-mono-zine text-[11px] font-bold uppercase flex items-center gap-1 cursor-pointer hover:brightness-105"
+                      title="Auto-cycle through all Zine panels"
+                    >
+                      {lightboxAutoPlay ? (
+                        <>
+                          <Pause className="w-3.5 h-3.5" /> Pause
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3.5 h-3.5" /> Reel
+                        </>
+                      )}
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={handleSaveLightboxPlate}
+                    style={{
+                      backgroundColor: zTheme.surfaceElevated,
+                      color: zTheme.ink,
+                    }}
+                    className="px-2.5 py-1.5 rounded-xl border-2 theme-border font-mono-zine text-[11px] font-bold uppercase flex items-center gap-1 cursor-pointer hover:brightness-105"
+                    title="Save this full-res panel as PNG"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">PNG</span>
+                  </button>
+
+                  <button
+                    id="zine-lightbox-close"
+                    type="button"
+                    onClick={closeLightbox}
+                    className="pop-btn px-3.5 py-1.5 font-display text-xs font-bold uppercase flex items-center gap-1 cursor-pointer"
+                    style={{
+                      backgroundColor: zTheme.popPink,
+                      color: zTheme.popPinkInk,
+                    }}
+                  >
+                    <X className="w-4 h-4 stroke-[2.75]" /> Close
+                  </button>
+                </div>
+              </div>
+
+              {/* INTERACTIVE STAGE: 3D TILT + PRISM SHEEN + CLICK-TO-ZOOM + DRAG-TO-PAN + SWIPE */}
+              <div
+                onMouseMove={(e) => {
+                  if (lightboxZoomed && lightboxDragRef.current.active) {
+                    const dx = e.clientX - lightboxDragRef.current.startX;
+                    const dy = e.clientY - lightboxDragRef.current.startY;
+                    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+                      lightboxDragRef.current.moved = true;
+                    }
+                    setLightboxPan({
+                      x: Math.max(-280, Math.min(280, lightboxDragRef.current.origX + dx)),
+                      y: Math.max(-200, Math.min(200, lightboxDragRef.current.origY + dy)),
+                    });
+                    return;
+                  }
+                  if (!lightboxZoomed && lightboxTiltEnabled) {
+                    const rect = e.currentTarget.getBoundingClientRect();
+                    const px = (e.clientX - rect.left) / rect.width;
+                    const py = (e.clientY - rect.top) / rect.height;
+                    setLightboxTilt({
+                      rx: (0.5 - py) * 14,
+                      ry: (px - 0.5) * 16,
+                      gx: px * 100,
+                      gy: py * 100,
+                    });
+                  }
+                }}
+                onMouseLeave={() => {
+                  lightboxDragRef.current.active = false;
+                  setLightboxTilt({ rx: 0, ry: 0, gx: 50, gy: 50 });
+                }}
+                onMouseDown={(e) => {
+                  if (!lightboxZoomed) return;
+                  lightboxDragRef.current = {
+                    active: true,
+                    moved: false,
+                    startX: e.clientX,
+                    startY: e.clientY,
+                    origX: lightboxPan.x,
+                    origY: lightboxPan.y,
+                  };
+                }}
+                onMouseUp={() => {
+                  lightboxDragRef.current.active = false;
+                }}
+                onTouchStart={(e) => {
+                  if (e.touches.length === 1 && !lightboxZoomed) {
+                    lightboxSwipeRef.current = {
+                      startX: e.touches[0].clientX,
+                      startY: e.touches[0].clientY,
+                    };
+                  }
+                }}
+                onTouchEnd={(e) => {
+                  if (!lightboxSwipeRef.current || lightboxZoomed) return;
+                  const endX = e.changedTouches[0]?.clientX ?? 0;
+                  const endY = e.changedTouches[0]?.clientY ?? 0;
+                  const dx = endX - lightboxSwipeRef.current.startX;
+                  const dy = endY - lightboxSwipeRef.current.startY;
+                  lightboxSwipeRef.current = null;
+                  if (Math.abs(dx) > 45 && Math.abs(dx) > Math.abs(dy) && presentShots.length > 1) {
+                    stepLightbox(dx < 0 ? 1 : -1);
+                  }
+                }}
+                style={{ perspective: '1200px' }}
+                className="relative flex-1 min-h-0 rounded-2xl border-[3px] theme-border bg-[#0b0b12] overflow-hidden flex items-center justify-center select-none"
+              >
+                <div
+                  key={`${presentShots[lightboxPos].slotIdx}-${lightboxPos}`}
+                  onClick={() => {
+                    if (lightboxDragRef.current.moved) {
+                      lightboxDragRef.current.moved = false;
+                      return;
+                    }
+                    playZineBlip(lightboxZoomed ? 760 : 940);
+                    setLightboxZoomed((prev) => {
+                      if (prev) setLightboxPan({ x: 0, y: 0 });
+                      return !prev;
+                    });
+                  }}
+                  style={{
+                    transform: lightboxZoomed
+                      ? `translate3d(${lightboxPan.x}px, ${lightboxPan.y}px, 0) scale(2)`
+                      : lightboxTiltEnabled
+                      ? `rotateX(${lightboxTilt.rx.toFixed(2)}deg) rotateY(${lightboxTilt.ry.toFixed(2)}deg)`
+                      : 'none',
+                    transition:
+                      lightboxDragRef.current.active
+                        ? 'none'
+                        : 'transform 180ms cubic-bezier(0.22, 1, 0.36, 1)',
+                    transformStyle: 'preserve-3d',
+                  }}
+                  className={`animate-plate-switch relative max-h-full max-w-full flex items-center justify-center p-2 sm:p-3 ${
+                    lightboxZoomed
+                      ? 'cursor-grab active:cursor-grabbing'
+                      : 'cursor-zoom-in'
+                  }`}
+                >
+                  <img
+                    src={presentShots[lightboxPos].url}
+                    alt={
+                      SHOT_STICKERS[presentShots[lightboxPos].slotIdx]?.badge ||
+                      '2K Lightbox Plate'
+                    }
+                    draggable={false}
+                    style={{
+                      filter:
+                        lightboxFx === 'crt'
+                          ? 'contrast(1.18) saturate(1.22) brightness(1.03)'
+                          : lightboxFx === 'holo'
+                          ? 'saturate(1.38) contrast(1.12)'
+                          : lightboxFx === 'blacklight'
+                          ? 'contrast(1.35) saturate(1.65) hue-rotate(-14deg) brightness(0.95)'
+                          : undefined,
+                    }}
+                    className="max-h-[calc(100dvh-14.5rem)] sm:max-h-[calc(100dvh-15.5rem)] max-w-full w-auto object-contain rounded-lg shadow-[0_14px_40px_rgba(0,0,0,0.65)]"
+                  />
+
+                  {/* Dynamic Holo / Tilt Specular Sheen Overlay */}
+                  {((lightboxTiltEnabled && !lightboxZoomed) || lightboxFx === 'holo') && (
+                    <div
+                      className="pointer-events-none absolute inset-2 sm:inset-3 rounded-lg mix-blend-screen transition-opacity duration-200"
+                      style={{
+                        opacity: lightboxFx === 'holo' ? 0.52 : 0.24,
+                        background: `radial-gradient(circle at ${lightboxTilt.gx}% ${lightboxTilt.gy}%, rgba(255,255,255,0.65) 0%, rgba(0,229,255,0.3) 22%, rgba(255,42,133,0.28) 44%, rgba(255,230,0,0.2) 64%, transparent 82%)`,
+                      }}
+                    />
+                  )}
+
+                  {/* Retro CRT Scanline Overlay */}
+                  {lightboxFx === 'crt' && (
+                    <div
+                      className="pointer-events-none absolute inset-2 sm:inset-3 rounded-lg opacity-55"
+                      style={{
+                        backgroundImage:
+                          'repeating-linear-gradient(0deg, rgba(0,0,0,0.38) 0px, rgba(0,0,0,0.38) 2px, transparent 2px, transparent 4px)',
+                      }}
+                    />
+                  )}
+
+                  {/* Blacklight UV Vignette Overlay */}
+                  {lightboxFx === 'blacklight' && (
+                    <div
+                      className="pointer-events-none absolute inset-2 sm:inset-3 rounded-lg mix-blend-color-dodge opacity-35"
+                      style={{
+                        background:
+                          'radial-gradient(circle at 50% 45%, rgba(168,85,247,0.45), rgba(6,182,212,0.25) 60%, rgba(15,23,42,0.85) 100%)',
+                      }}
+                    />
+                  )}
+                </div>
+
+                {/* Floating Prev / Next Arrows */}
                 {presentShots.length > 1 && (
                   <>
                     <button
                       type="button"
-                      onClick={() =>
-                        setLightboxPos(
-                          (lightboxPos - 1 + presentShots.length) %
-                            presentShots.length
-                        )
-                      }
+                      aria-label="Previous panel"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        stepLightbox(-1);
+                      }}
                       style={{
-                        backgroundColor: zTheme.surfaceElevated,
+                        backgroundColor: zTheme.surfaceBg,
                         color: zTheme.ink,
                       }}
-                      className="pop-btn px-3 py-1.5 font-mono-zine text-xs font-bold uppercase flex items-center gap-1 cursor-pointer"
+                      className="pop-btn absolute left-2.5 sm:left-3.5 top-1/2 -translate-y-1/2 p-2 sm:p-2.5 cursor-pointer z-20"
                     >
-                      <ChevronLeft className="w-4 h-4" /> Prev
+                      <ChevronLeft className="w-5 h-5" />
                     </button>
                     <button
                       type="button"
-                      onClick={() =>
-                        setLightboxPos((lightboxPos + 1) % presentShots.length)
-                      }
+                      aria-label="Next panel"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        stepLightbox(1);
+                      }}
                       style={{
-                        backgroundColor: zTheme.surfaceElevated,
+                        backgroundColor: zTheme.surfaceBg,
                         color: zTheme.ink,
                       }}
-                      className="pop-btn px-3 py-1.5 font-mono-zine text-xs font-bold uppercase flex items-center gap-1 cursor-pointer"
+                      className="pop-btn absolute right-2.5 sm:right-3.5 top-1/2 -translate-y-1/2 p-2 sm:p-2.5 cursor-pointer z-20"
                     >
-                      Next <ChevronRight className="w-4 h-4" />
+                      <ChevronRight className="w-5 h-5" />
                     </button>
                   </>
                 )}
-                <button
-                  type="button"
-                  onClick={() => setLightboxPos(null)}
-                  className="pop-btn px-3 py-1.5 font-mono-zine text-xs font-bold uppercase flex items-center gap-1 cursor-pointer"
-                  style={{
-                    backgroundColor: zTheme.popPink,
-                    color: zTheme.popPinkInk,
-                  }}
-                >
-                  <X className="w-4 h-4" /> Close
-                </button>
+
+                {/* Subtle Interactive Hint Chip */}
+                <span className="pointer-events-none absolute bottom-2 left-1/2 -translate-x-1/2 px-2.5 py-0.5 rounded-full bg-black/70 text-zinc-200 font-mono-zine text-[10px] font-bold whitespace-nowrap">
+                  {lightboxZoomed
+                    ? 'Drag to pan • Click or Esc to reset'
+                    : 'Move cursor for 3D tilt • Click image to zoom 2×'}
+                </span>
+              </div>
+
+              {/* BOTTOM DOCK: RETRO 90s LENS FX + INTERACTIVE FILMSTRIP THUMBNAILS */}
+              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                {/* 4 Retro Lens FX Pills */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {(
+                    [
+                      { id: 'crisp', label: '✨ Crisp' },
+                      { id: 'crt', label: '📺 CRT' },
+                      { id: 'holo', label: '🌈 Holo' },
+                      { id: 'blacklight', label: '🔦 UV' },
+                    ] as const
+                  ).map((fx) => {
+                    const active = lightboxFx === fx.id;
+                    return (
+                      <button
+                        key={fx.id}
+                        type="button"
+                        onClick={() => {
+                          playZineBlip(860);
+                          setLightboxFx(fx.id);
+                        }}
+                        style={{
+                          backgroundColor: active
+                            ? zTheme.popCyan
+                            : zTheme.surfaceElevated,
+                          color: active ? zTheme.popCyanInk : zTheme.ink,
+                        }}
+                        className="px-2.5 py-1 rounded-xl border-2 theme-border font-mono-zine text-[10px] font-bold uppercase cursor-pointer hover:brightness-110 transition-all"
+                      >
+                        {fx.label}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Clickable Panel Filmstrip */}
+                {presentShots.length > 1 && (
+                  <div className="flex items-center gap-1.5 overflow-x-auto max-w-full">
+                    {presentShots.map((shot, idx) => {
+                      const active = idx === lightboxPos;
+                      return (
+                        <button
+                          key={shot.slotIdx}
+                          type="button"
+                          onClick={() => jumpLightbox(idx)}
+                          style={{
+                            borderColor: active
+                              ? zTheme.popPink
+                              : zTheme.border,
+                            boxShadow: active
+                              ? `0 0 0 2px ${zTheme.popPink}`
+                              : undefined,
+                          }}
+                          className={`relative w-12 h-8 sm:w-14 sm:h-9 rounded-lg border-2 overflow-hidden bg-black shrink-0 cursor-pointer transition-transform ${
+                            active
+                              ? 'scale-105'
+                              : 'opacity-65 hover:opacity-100'
+                          }`}
+                          title={`Jump to ${SHOT_STICKERS[shot.slotIdx]?.badge || `Panel ${idx + 1}`}`}
+                        >
+                          <img
+                            src={shot.url}
+                            alt={`Panel ${idx + 1}`}
+                            className="w-full h-full object-cover"
+                          />
+                          <span className="absolute bottom-0 right-0 px-1 bg-black/80 text-white font-mono-zine text-[9px] font-bold">
+                            {idx + 1}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             </div>
-
-            <div className="rounded-xl border-[3px] theme-border bg-[#121212] overflow-hidden flex items-center justify-center">
-              <img
-                src={presentShots[lightboxPos].url}
-                alt="2K Lightbox Plate"
-                className="max-h-[86vh] w-auto object-contain"
-              />
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
     </div>
   );
 };

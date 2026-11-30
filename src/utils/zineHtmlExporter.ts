@@ -576,9 +576,9 @@ export async function exportStandaloneZineHtml(
   </main>
 
   <!-- 2K LIGHTBOX MODAL -->
-  <div id="lightbox" onclick="closeLb()" class="fixed inset-0 z-50 hidden bg-[#121212]/90 items-center justify-center p-4 sm:p-8">
-    <div onclick="event.stopPropagation()" class="max-w-[94vw] w-full pop-card th-surface p-4 space-y-3">
-      <div class="flex justify-between items-center">
+  <div id="lightbox" onclick="closeLb()" class="fixed inset-0 z-[120] hidden bg-[#121212]/92 backdrop-blur-sm items-center justify-center p-3 sm:p-6">
+    <div onclick="event.stopPropagation()" class="max-w-[95vw] max-h-[calc(100dvh-2rem)] w-full pop-card th-surface p-3 sm:p-4 flex flex-col gap-3 overflow-hidden">
+      <div class="shrink-0 flex justify-between items-center gap-2">
         <span id="lbTitle" class="px-3.5 py-1 rounded-full border-2 th-border font-mono text-xs font-bold uppercase" style="background:${expTheme.heroYellow}; color:${expTheme.heroYellowInk}">SHOT</span>
         <div class="flex gap-2">
           <button onclick="stepLb(-1)" class="pop-btn px-3 py-1 th-elevated font-mono text-xs font-bold cursor-pointer">◀ PREV</button>
@@ -586,8 +586,8 @@ export async function exportStandaloneZineHtml(
           <button onclick="closeLb()" class="pop-btn px-3 py-1 font-mono text-xs font-bold cursor-pointer" style="background:${expTheme.popPink}; color:${expTheme.popPinkInk}">✕ CLOSE</button>
         </div>
       </div>
-      <div class="rounded-xl border-[3px] th-border bg-[#121212] flex justify-center overflow-hidden">
-        <img id="lbImg" src="" class="max-h-[86vh] w-auto object-contain" />
+      <div class="flex-1 min-h-0 rounded-xl border-[3px] th-border bg-[#121212] flex justify-center items-center overflow-hidden p-2">
+        <img id="lbImg" src="" class="max-h-[calc(100dvh-10rem)] max-w-full w-auto object-contain rounded-lg" />
       </div>
     </div>
   </div>

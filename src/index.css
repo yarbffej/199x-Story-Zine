@@ -303,6 +303,49 @@ body {
   filter: drop-shadow(0 2px 0 rgba(0, 0, 0, 0.9));
 }
 
+@keyframes zineLightboxBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes zineLightboxPopIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.86) translateY(18px) rotate(-1.5deg);
+  }
+  65% {
+    opacity: 1;
+    transform: scale(1.02) translateY(-3px) rotate(0.4deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0) rotate(0deg);
+  }
+}
+
+@keyframes zinePlateSwitch {
+  0% {
+    opacity: 0.35;
+    transform: scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.animate-lightbox-backdrop {
+  animation: zineLightboxBackdropIn 0.18s ease-out forwards;
+}
+
+.animate-lightbox-pop {
+  animation: zineLightboxPopIn 0.28s cubic-bezier(0.22, 1.25, 0.36, 1) forwards;
+}
+
+.animate-plate-switch {
+  animation: zinePlateSwitch 0.22s ease-out;
+}
+
 /* Custom scrollbar */
 ::-webkit-scrollbar {
   width: 6px;
